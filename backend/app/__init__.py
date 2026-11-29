@@ -1,0 +1,33 @@
+from flask import Flask, jsonify
+from sqlalchemy.exc import IntegrityError
+from .extensions import db, jwt, migrate, cors
+from config import Config
+
+def create_app(config_override=None):
+    app = Flask(__name__)
+    app.config.from_object(Config)
+    if config_override:
+        app.config.update(config_override)
+    secret = app.config.get('JWT_SECRET_KEY')
+    if not app.config.get('TESTING') and (not secret or secret.startswith('replace-with')):
+        raise RuntimeError('Set a real JWT_SECRET_KEY in backend/.env '
+                           '(e.g. python -c "import secrets; print(secrets.token_urlsafe(48))")')
+    # Reject oversized request bodies before they are buffered (PDF limit + form overhead).
+    app.config.setdefault('MAX_CONTENT_LENGTH', 21 * 1024 * 1024)
+    db.init_app(app)
+    jwt.init_app(app)
+    migrate.init_app(app, db)
+    cors.init_app(app, resources={r'/api/*': {'origins': app.config['FRONTEND_ORIGIN']}})
+    from . import models  # register models
+    from .routes import api
+    app.register_blueprint(api, url_prefix='/api')
+
+    @app.errorhandler(IntegrityError)
+    def integrity_error(exc):
+        db.session.rollback()
+        return jsonify(error='Record conflicts with an existing entry'), 409
+
+    @app.get('/api/health')
+    def health():
+        return jsonify(status='ok', application='examination')
+    return app
