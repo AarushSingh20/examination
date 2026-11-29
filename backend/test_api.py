@@ -180,3 +180,91 @@ def test_join_flow_register_enroll_regenerate_and_close(client):
     client.patch(f"/api/exams/{a['exam']['id']}/status", headers=admin, json={'status': 'closed'})
     assert client.get(f'/api/join/{new}').status_code == 410
     assert join_register(client, new, 'late@x.com', '99').status_code == 410
+
+
+def test_exam_roster_enrolled_vs_attended(client):
+    ctx = open_exam(client, publish=True, slot=True)
+    admin, examiner, exam, slot, question = ctx['admin'], ctx['examiner'], ctx['exam'], ctx['slot'], ctx['question']
+    token = join_token(client, admin, exam['id'])
+    a = join_register(client, token, 'a@example.com', 'R1').json
+    join_register(client, token, 'b@example.com', 'R2')
+    a_h = {'Authorization': 'Bearer ' + a['access_token']}
+    booking = client.post('/api/bookings', headers=a_h, json={'slot_id': slot['id']}).json
+    with client.application.app_context():
+        db.session.get(ExamSlot, slot['id']).starts_at = utcnow() - timedelta(minutes=1)
+        db.session.commit()
+    assert client.post(f"/api/bookings/{booking['id']}/submit", headers=a_h,
+                       json={'answers': {str(question['id']): 0}}).status_code == 201
+
+    r = client.get(f"/api/exams/{exam['id']}/roster", headers=examiner).json
+    assert {x['roll_no']: x['status'] for x in r['enrolled']} == {'R1': 'Attended', 'R2': 'Not booked'}
+    assert [(x['roll_no'], x['score'], x['max_score']) for x in r['attended']] == [('R1', 5, 5)]
+    assert client.get(f"/api/exams/{exam['id']}/roster", headers=admin).status_code == 200
+    assert client.get(f"/api/exams/{exam['id']}/roster", headers=a_h).status_code == 403
+    # Another examiner/college cannot see it.
+    _, other = register_college(client, 'Other College', 'o@other.edu')
+    assert client.get(f"/api/exams/{exam['id']}/roster", headers=other).status_code == 404
+
+
+def solo_register(client, email='me@example.com'):
+    r = client.post('/api/individual/register', json={'name': 'Solo User', 'email': email, 'password': 'Password123'})
+    assert r.status_code == 201
+    return {'Authorization': 'Bearer ' + r.json['access_token']}
+
+
+def test_individual_exam_flow_and_server_side_timer(client):
+    me = solo_register(client)
+    assert client.post('/api/individual/register', json={'name': 'Dup', 'email': 'me@example.com', 'password': 'Password123'}).status_code == 409
+    assert client.post('/api/individual/login', json={'email': 'me@example.com', 'password': 'Password123'}).status_code == 200
+    assert client.post('/api/individual/login', json={'email': 'me@example.com', 'password': 'wrong-pass'}).status_code == 401
+    # An individual has no access to college screens.
+    assert client.get('/api/users', headers=me).status_code == 403
+    assert client.get('/api/slots', headers=me).status_code == 403
+
+    exam = client.post('/api/individual/exams', headers=me, json={'title': 'Biology revision'}).json
+    eid = exam['id']
+    # Cannot be marked ready (or attempted) without questions.
+    assert client.post(f'/api/individual/exams/{eid}/ready', headers=me, json={'duration_minutes': 10}).status_code == 409
+    assert client.post(f'/api/individual/exams/{eid}/attempts', headers=me).status_code == 409
+    q = client.post(f'/api/exams/{eid}/questions', headers=me,
+                    json={'prompt': '1+1?', 'options': ['2', '3'], 'correct_index': 0, 'marks': 4})
+    assert q.status_code == 201
+    assert client.post(f'/api/individual/exams/{eid}/ready', headers=me, json={'duration_minutes': 0}).status_code == 400
+    ready = client.post(f'/api/individual/exams/{eid}/ready', headers=me, json={'duration_minutes': 10}).json
+    assert ready['status'] == 'ready' and ready['total_marks'] == 4 and ready['duration_minutes'] == 10
+    # Locked once ready.
+    assert client.post(f'/api/exams/{eid}/questions', headers=me,
+                       json={'prompt': 'x', 'options': ['a', 'b'], 'correct_index': 0}).status_code == 409
+
+    # No start time: attempt right away. Answers are not sent to the client.
+    a = client.post(f'/api/individual/exams/{eid}/attempts', headers=me).json
+    assert 'correct_index' not in a['questions'][0]
+    again = client.post(f'/api/individual/exams/{eid}/attempts', headers=me).json
+    assert again['id'] == a['id'] and again['expires_at'] == a['expires_at']  # refresh resumes, no extra time
+    assert client.get(f"/api/individual/attempts/{a['id']}", headers=me).status_code == 409  # no peeking mid-attempt
+
+    done = client.post(f"/api/individual/attempts/{a['id']}/submit", headers=me, json={'answers': {str(q.json['id']): 0}}).json
+    assert done['status'] == 'SUBMITTED' and done['score'] == 4
+    assert client.post(f"/api/individual/attempts/{a['id']}/submit", headers=me, json={'answers': {}}).status_code == 409
+    review = client.get(f"/api/individual/attempts/{a['id']}", headers=me).json
+    assert review['questions'][0]['correct_index'] == 0 and review['questions'][0]['chosen'] == 0
+
+    # Retake, but let the clock run out.
+    b = client.post(f'/api/individual/exams/{eid}/attempts', headers=me).json
+    assert b['id'] != a['id']
+    from app.models import SelfAttempt
+    with client.application.app_context():
+        row = db.session.get(SelfAttempt, b['id'])
+        row.expires_at = utcnow() - timedelta(minutes=5)
+        db.session.commit()
+    late = client.post(f"/api/individual/attempts/{b['id']}/submit", headers=me, json={'answers': {str(q.json['id']): 0}})
+    assert late.status_code == 410
+    cards = client.get('/api/individual/exams', headers=me).json
+    assert cards[0]['attempts'] == 1 and cards[0]['best_score'] == 4
+    assert {x['status'] for x in client.get('/api/individual/attempts', headers=me).json} == {'SUBMITTED', 'EXPIRED'}
+
+    # Someone else cannot touch it.
+    other = solo_register(client, 'other@example.com')
+    assert client.post(f'/api/individual/exams/{eid}/attempts', headers=other).status_code == 404
+    assert client.get(f"/api/individual/attempts/{a['id']}", headers=other).status_code == 404
+    assert client.get(f'/api/exams/{eid}/questions', headers=other).status_code == 404

@@ -287,3 +287,25 @@ class SourceChunk(db.Model):
     __table_args__ = (
         db.UniqueConstraint('source_id', 'page', 'number', name='uq_source_chunk_position'),
     )
+
+
+class SelfAttempt(db.Model):
+    """One run of a personal (individual) exam. The clock starts when it is created."""
+    __tablename__ = 'self_attempts'
+    id = db.Column(db.Integer, primary_key=True)
+    exam_id = db.Column(db.Integer, db.ForeignKey('exams.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    started_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    submitted_at = db.Column(db.DateTime)
+    answers = db.Column(db.JSON)
+    score = db.Column(db.Integer)
+    max_score = db.Column(db.Integer, nullable=False)
+    status = db.Column(db.String(12), nullable=False, default='IN_PROGRESS')  # IN_PROGRESS | SUBMITTED | EXPIRED
+    exam = db.relationship('Exam')
+
+    def to_dict(self):
+        return {'id': self.id, 'exam_id': self.exam_id, 'exam': self.exam.title, 'status': self.status,
+                'started_at': self.started_at.isoformat() + 'Z', 'expires_at': self.expires_at.isoformat() + 'Z',
+                'submitted_at': self.submitted_at.isoformat() + 'Z' if self.submitted_at else None,
+                'score': self.score, 'max_score': self.max_score}

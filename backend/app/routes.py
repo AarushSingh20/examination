@@ -125,7 +125,7 @@ def login():
     return jsonify(user=user.to_dict(), access_token=create_access_token(identity=str(user.id)))
 
 @api.get('/auth/me')
-@roles_required('admin', 'examiner', 'student')
+@roles_required('admin', 'examiner', 'student', 'individual')
 def me():
     return jsonify(current_user().to_dict())
 
@@ -248,11 +248,11 @@ def my_enrollments():
     return jsonify([c.to_dict() for c in Course.query.filter(Course.id.in_(course_ids)).all()])
 
 @api.get('/exams')
-@roles_required('admin', 'examiner', 'student')
+@roles_required('admin', 'examiner', 'student', 'individual')
 def exams():
     u = current_user()
     q = Exam.query.filter_by(organization_id=u.organization_id)
-    if u.role == 'examiner':
+    if u.role in ('examiner', 'individual'):
         q = q.filter_by(examiner_id=u.id)
     elif u.role == 'student':
         enrolled = db.session.query(Enrollment.course_id).filter_by(student_id=u.id)
@@ -472,13 +472,13 @@ def create_booking():
     return jsonify(b.to_dict()), 201
 
 @api.get('/exams/<int:exam_id>/questions')
-@roles_required('admin', 'examiner', 'student')
+@roles_required('admin', 'examiner', 'student', 'individual')
 def questions(exam_id):
     e = in_org(Exam, exam_id)
     if not e:
         return fail('Exam not found', 404)
     u = current_user()
-    if u.role == 'examiner' and e.examiner_id != u.id:
+    if u.role in ('examiner', 'individual') and e.examiner_id != u.id:
         return fail('Access denied', 403)
     if u.role == 'student':
         if e.status != 'published':
@@ -491,13 +491,13 @@ def questions(exam_id):
     return jsonify([q.to_dict(include_answer=u.role != 'student') for q in Question.query.filter_by(exam_id=e.id).all()])
 
 @api.post('/exams/<int:exam_id>/questions')
-@roles_required('admin', 'examiner')
+@roles_required('admin', 'examiner', 'individual')
 def add_question(exam_id):
     e = in_org(Exam, exam_id)
     if not e:
         return fail('Exam not found', 404)
     u = current_user()
-    if u.role == 'examiner' and e.examiner_id != u.id:
+    if u.role in ('examiner', 'individual') and e.examiner_id != u.id:
         return fail('Access denied', 403)
     if e.status != 'draft':
         return fail('Only draft exams can be edited', 409)
@@ -548,6 +548,42 @@ def results():
     elif u.role == 'examiner':
         q = q.filter(Exam.examiner_id == u.id)
     return jsonify([s.to_dict() for s in q.order_by(Submission.id.desc()).all()])
+
+
+@api.get('/exams/<int:exam_id>/roster')
+@roles_required('admin', 'examiner')
+def exam_roster(exam_id):
+    """Two separate lists for one exam: students enrolled in its course, and
+    students who actually attended (submitted) with the marks they obtained."""
+    u = current_user()
+    exam = Exam.query.filter_by(id=exam_id, organization_id=u.organization_id).first()
+    if exam is None or (u.role == 'examiner' and exam.examiner_id != u.id):
+        return fail('Exam not found', 404)
+
+    booked = {}
+    for b in Booking.query.join(ExamSlot).filter(ExamSlot.exam_id == exam.id):
+        booked[b.student_id] = b
+    done = {sub.booking.student_id: sub for sub in
+            Submission.query.join(Booking).join(ExamSlot).filter(ExamSlot.exam_id == exam.id)}
+
+    enrolled = []
+    for st in (User.query.join(Enrollment, Enrollment.student_id == User.id)
+               .filter(Enrollment.course_id == exam.course_id, User.organization_id == u.organization_id)
+               .order_by(User.name)):
+        b = booked.get(st.id)
+        enrolled.append({'student_id': st.id, 'name': st.name, 'email': st.email, 'roll_no': st.roll_no,
+                         'status': 'Attended' if st.id in done else 'Booked' if b else 'Not booked',
+                         'slot': b.slot.starts_at.isoformat() + 'Z' if b else None})
+
+    attended = []
+    for sid, sub in done.items():
+        st = sub.booking.student
+        attended.append({'student_id': sid, 'name': st.name, 'email': st.email, 'roll_no': st.roll_no,
+                         'score': sub.score, 'max_score': sub.max_score,
+                         'submitted_at': sub.submitted_at.isoformat() + 'Z'})
+    attended.sort(key=lambda r: (-r['score'], r['name']))
+    return jsonify(exam={'id': exam.id, 'title': exam.title, 'total_marks': exam.total_marks},
+                   enrolled=enrolled, attended=attended)
 
 
 def examiner_has_conflict(examiner_id, start, end, *, except_exam=None):
@@ -796,7 +832,7 @@ def source_summary(doc):
 
 
 @api.route('/exams/<int:exam_id>/sources', methods=['GET', 'POST'])
-@roles_required('examiner')
+@roles_required('examiner', 'individual')
 def exam_sources(exam_id):
     owner = current_user().id
     assigned = Exam.query.filter_by(id=exam_id, examiner_id=owner)
@@ -953,7 +989,7 @@ def gemini_drafts(source_id, passages):
 @api.post('/exams/<int:exam_id>/sources/<int:source_id>/drafts', defaults={'page_number': None})
 @api.get('/exams/<int:exam_id>/sources/<int:source_id>/search', defaults={'page_number': None})
 @api.get('/exams/<int:exam_id>/sources/<int:source_id>/pages/<int:page_number>')
-@roles_required('examiner')
+@roles_required('examiner', 'individual')
 def source_page(exam_id, source_id, page_number):
     examiner_id = current_user().id
     doc = (SourceDocument.query.join(Exam, Exam.id == SourceDocument.exam_id)
@@ -1038,7 +1074,7 @@ def download_source_pdf(doc):
 
 
 @api.post('/exams/<int:exam_id>/sources/<int:source_id>/index')
-@roles_required('examiner')
+@roles_required('examiner', 'individual')
 @rate_limit(20, 60, per_user=True)
 def index_source(exam_id, source_id):
     """Chunk, embed and store a PDF so it can be searched semantically."""
@@ -1082,7 +1118,7 @@ def index_source(exam_id, source_id):
 
 
 @api.post('/exams/<int:exam_id>/paper/generate')
-@roles_required('examiner')
+@roles_required('examiner', 'individual')
 @rate_limit(10, 60, per_user=True)
 def generate_paper(exam_id):
     """Draft MCQs from the selected indexed PDFs. Nothing is saved until approved."""
@@ -1120,7 +1156,7 @@ def generate_paper(exam_id):
 
 
 @api.post('/exams/<int:exam_id>/questions/bulk')
-@roles_required('examiner')
+@roles_required('examiner', 'individual')
 def add_questions_bulk(exam_id):
     """Save reviewed drafts as normal MCQs, all or nothing."""
     exam = Exam.query.filter_by(id=exam_id, examiner_id=current_user().id).with_for_update().first()
@@ -1233,3 +1269,6 @@ def regenerate_join_link(exam_id):
     exam.join_token = secrets.token_urlsafe(18)
     db.session.commit()
     return jsonify(join_token=exam.join_token)
+
+
+from . import individual  # noqa: E402,F401  (registers the /individual routes on `api`)

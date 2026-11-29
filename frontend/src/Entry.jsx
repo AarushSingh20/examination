@@ -48,13 +48,37 @@ function Landing() {
     </Shell>;
 }
 
-function Individual() {
+function Individual({ onLogin, busy, setBusy }) {
+    const [mode, setMode] = useState('register');
+    const [form, setForm] = useState({ name: '', email: '', password: '' });
+    const [error, setError] = useState('');
+    const set = e => setForm({ ...form, [e.target.name]: e.target.value });
+    const register = mode === 'register';
+
+    async function submit(e) {
+        e.preventDefault(); setError(''); setBusy(true);
+        try {
+            const { data } = await api.post(register ? '/individual/register' : '/individual/login', form);
+            onLogin(data);
+        } catch (err) { setError(errorMessage(err)); }
+        finally { setBusy(false); }
+    }
+
     return <Shell back="/">
-        <div className="entry-card narrow">
-            <span className="choice-icon"><UserRound size={26} /></span>
-            <h2>Individual dashboard is coming soon</h2>
-            <p className="muted">We are still building this part of EXAMLY. If you belong to a college or school, you can use the organisation option now.</p>
-            <Link className="btn primary" to="/college">I belong to a college or school</Link>
+        <div className="entry-card">
+            <h2>{register ? 'Create your free account' : 'Welcome back'}</h2>
+            <p className="muted">{register ? 'Upload your notes, generate practice questions and test yourself any time.' : 'Sign in to your personal workspace.'}</p>
+            <form onSubmit={submit} className="entry-form">
+                {register && <Field label="Your name"><input name="name" value={form.name} onChange={set} required placeholder="Full name" /></Field>}
+                <Field label="Email"><input type="email" name="email" value={form.email} onChange={set} required placeholder="you@example.com" /></Field>
+                <Field label="Password"><input type="password" name="password" value={form.password} onChange={set} required minLength={register ? 8 : undefined} placeholder={register ? 'At least 8 characters' : 'Your password'} /></Field>
+                {error && <div className="alert error">{error}</div>}
+                <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'}</button>
+            </form>
+            <p className="entry-switch muted">
+                {register ? 'Already have an account?' : 'New to EXAMLY?'}{' '}
+                <button type="button" className="text-button" onClick={() => { setMode(register ? 'login' : 'register'); setError(''); }}>{register ? 'Sign in' : 'Create an account'}</button>
+            </p>
         </div>
     </Shell>;
 }
@@ -270,7 +294,7 @@ export function JoinLoggedIn({ user }) {
 export default function Entry({ onLogin, busy, setBusy }) {
     return <Routes>
         <Route path="/" element={<Landing />} />
-        <Route path="/individual" element={<Individual />} />
+        <Route path="/individual" element={<Individual onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="/college" element={<CollegeHome />} />
         <Route path="/college/register" element={<CollegeRegister onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="/college/login" element={<CollegeLogin onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
