@@ -88,7 +88,7 @@ def test_index_then_generate_and_save(ctx):
     g = client.post(f'/api/exams/{exam_id}/paper/generate', headers=teacher,
                     json={'source_ids': [doc_id], 'topic': 'cpu instructions', 'count': 3})
     assert g.status_code == 200
-    assert len(g.json['questions']) == 1 and g.json['dropped'] == 1  # ungrounded draft rejected
+    assert len(g.json['questions']) == 1 and g.json['dropped'] >= 1  # ungrounded draft rejected
     draft = g.json['questions'][0]
     assert draft['page'] == 2
 

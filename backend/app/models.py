@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import sqlalchemy as sa
 from sqlalchemy.types import TypeDecorator
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -146,7 +146,9 @@ class Booking(db.Model):
     def to_dict(self):
         return {'id': self.id, 'slot_id': self.slot_id, 'exam_id': self.slot.exam_id,
                 'exam': self.slot.exam.title, 'student': self.student.name,
-                'starts_at': self.slot.starts_at.isoformat()+'Z'}
+                'starts_at': self.slot.starts_at.isoformat()+'Z',
+                'ends_at': (self.slot.starts_at + timedelta(minutes=self.slot.exam.duration_minutes)).isoformat()+'Z',
+                'duration_minutes': self.slot.exam.duration_minutes}
 
 class Question(db.Model):
     __tablename__ = 'questions'

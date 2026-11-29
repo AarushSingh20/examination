@@ -68,10 +68,10 @@ function Individual({ onLogin, busy, setBusy }) {
         <div className="entry-card">
             <h2>{register ? 'Create your free account' : 'Welcome back'}</h2>
             <p className="muted">{register ? 'Upload your notes, generate practice questions and test yourself any time.' : 'Sign in to your personal workspace.'}</p>
-            <form onSubmit={submit} className="entry-form">
+            <form onSubmit={submit} className="entry-form" autoComplete="off">
                 {register && <Field label="Your name"><input name="name" value={form.name} onChange={set} required placeholder="Full name" /></Field>}
-                <Field label="Email"><input type="email" name="email" value={form.email} onChange={set} required placeholder="you@example.com" /></Field>
-                <Field label="Password"><input type="password" name="password" value={form.password} onChange={set} required minLength={register ? 8 : undefined} placeholder={register ? 'At least 8 characters' : 'Your password'} /></Field>
+                <Field label="Email"><input type="email" autoComplete="off" name="email" value={form.email} onChange={set} required placeholder="you@example.com" /></Field>
+                <Field label="Password"><input type="password" autoComplete="new-password" name="password" value={form.password} onChange={set} required minLength={register ? 8 : undefined} placeholder={register ? 'At least 8 characters' : 'Your password'} /></Field>
                 {error && <div className="alert error">{error}</div>}
                 <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'}</button>
             </form>
@@ -132,11 +132,11 @@ function CollegeRegister({ onLogin, busy, setBusy }) {
         <div className="entry-card">
             <h2>Register your college</h2>
             <p className="muted">You will be the administrator. You can add examiners and courses after this.</p>
-            <form onSubmit={submit} className="entry-form">
+            <form onSubmit={submit} className="entry-form" autoComplete="off">
                 <Field label="College or school name"><input name="college_name" value={form.college_name} onChange={set} required minLength={2} maxLength={160} placeholder="e.g. Sunrise Engineering College" /></Field>
                 <Field label="Your name"><input name="admin_name" value={form.admin_name} onChange={set} required placeholder="Full name" /></Field>
-                <Field label="Your email"><input type="email" name="email" value={form.email} onChange={set} required placeholder="you@college.edu" /></Field>
-                <Field label="Password"><input type="password" name="password" value={form.password} onChange={set} required minLength={8} placeholder="At least 8 characters" /></Field>
+                <Field label="Your email"><input type="email" autoComplete="off" name="email" value={form.email} onChange={set} required placeholder="you@college.edu" /></Field>
+                <Field label="Password"><input type="password" autoComplete="new-password" name="password" value={form.password} onChange={set} required minLength={8} placeholder="At least 8 characters" /></Field>
                 {error && <div className="alert error">{error}</div>}
                 <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : 'Register college'}</button>
             </form>
@@ -180,10 +180,10 @@ function CollegeLogin({ onLogin, busy, setBusy }) {
         <div className="entry-card">
             <h2>Sign in as {title}</h2>
             <p className="muted">Not a {title.toLowerCase()}? <button type="button" className="text-button" onClick={() => { setRole(null); setError(''); }}>Change role</button></p>
-            <form onSubmit={submit} className="entry-form">
+            <form onSubmit={submit} className="entry-form" autoComplete="off">
                 <Field label="College code"><input name="college_code" value={form.college_code} onChange={set} required placeholder="e.g. SUN-4821" autoCapitalize="characters" /></Field>
-                <Field label="Email"><input type="email" name="email" value={form.email} onChange={set} required placeholder="you@college.edu" /></Field>
-                <Field label="Password"><input type="password" name="password" value={form.password} onChange={set} required placeholder="Your password" /></Field>
+                <Field label="Email"><input type="email" autoComplete="off" name="email" value={form.email} onChange={set} required placeholder="you@college.edu" /></Field>
+                <Field label="Password"><input type="password" autoComplete="new-password" name="password" value={form.password} onChange={set} required placeholder="Your password" /></Field>
                 {error && <div className="alert error">{error}</div>}
                 <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : 'Sign in'}</button>
             </form>
@@ -249,11 +249,11 @@ function JoinPage({ onLogin, busy, setBusy }) {
             <span className="pill-soft">{info.college.name}</span>
             <h2>{signIn ? 'Sign in to join' : 'Create your student account'}</h2>
             <p className="muted">You are joining <strong>{info.exam.course_code} · {info.exam.course}</strong> for the exam <strong>{info.exam.title}</strong>. Your college code is <strong>{info.college.code}</strong>. Keep it, because you need it to sign in next time.</p>
-            <form onSubmit={submit} className="entry-form">
+            <form onSubmit={submit} className="entry-form" autoComplete="off">
                 {!signIn && <Field label="Full name"><input name="name" value={form.name} onChange={set} required placeholder="Your full name" /></Field>}
                 {!signIn && <Field label="Roll number"><input name="roll_no" value={form.roll_no} onChange={set} required maxLength={40} placeholder="e.g. 21CS045" /></Field>}
-                <Field label="Email"><input type="email" name="email" value={form.email} onChange={set} required placeholder="you@college.edu" /></Field>
-                <Field label="Password"><input type="password" name="password" value={form.password} onChange={set} required minLength={signIn ? 1 : 8} placeholder={signIn ? 'Your password' : 'At least 8 characters'} /></Field>
+                <Field label="Email"><input type="email" autoComplete="off" name="email" value={form.email} onChange={set} required placeholder="you@college.edu" /></Field>
+                <Field label="Password"><input type="password" autoComplete="new-password" name="password" value={form.password} onChange={set} required minLength={signIn ? 1 : 8} placeholder={signIn ? 'Your password' : 'At least 8 characters'} /></Field>
                 {error && <div className="alert error">{error}</div>}
                 <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : signIn ? 'Sign in and join' : 'Create account and join'}</button>
             </form>

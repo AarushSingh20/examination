@@ -185,13 +185,16 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_prompt(topic, count, difficulty, passages):
-    return json.dumps({
+def build_prompt(topic, count, difficulty, passages, avoid=()):
+    body = {
         'topic': topic, 'question_count': count, 'difficulty': difficulty,
         'passages': [{'source_id': p['source_id'], 'page': p['page'],
                       'passage_number': p['number'], 'text': p['text']}
                      for p in passages],
-    }, ensure_ascii=False)
+    }
+    if avoid:
+        body['already_written_questions_do_not_repeat'] = list(avoid)
+    return json.dumps(body, ensure_ascii=False)
 
 
 def validate_mcqs(output, passages, count):
@@ -233,14 +236,40 @@ def validate_mcqs(output, passages, count):
     return drafts[:count], dropped + max(0, len(drafts) - count)
 
 
+def _same(prompt):
+    return ' '.join(prompt.lower().split())
+
+
 def generate_paper(source_ids, topic, count, difficulty):
-    """Retrieve passages for the topic and return validated MCQ drafts."""
+    """Retrieve passages for the topic and return validated MCQ drafts.
+
+    Drafts whose supporting quote is not really in the cited passage are thrown away,
+    so the model is asked for a few extra and, if we still fall short, asked once more
+    for just the missing ones.
+    """
     [query_vector] = embed_texts([topic], task_type='RETRIEVAL_QUERY')
-    passages = retrieve(source_ids, query_vector, min(max(count * 2, 8), 20))
+    passages = retrieve(source_ids, query_vector, min(max(count * 2, 8), 24))
     if not passages:
         raise RagError('No indexed passages found. Index the selected PDFs first.', 422)
-    output = gemini_generate_json(SYSTEM_PROMPT, build_prompt(topic, count, difficulty, passages))
-    drafts, dropped = validate_mcqs(output, passages, count)
+    drafts, dropped = [], 0
+    for _ in range(2):
+        need = count - len(drafts)
+        if need <= 0:
+            break
+        ask = min(need + max(2, need // 2), 30)
+        output = gemini_generate_json(
+            SYSTEM_PROMPT, build_prompt(topic, ask, difficulty, passages, [d['prompt'] for d in drafts]))
+        fresh, bad = validate_mcqs(output, passages, ask)
+        dropped += bad
+        seen = {_same(d['prompt']) for d in drafts}
+        added = 0
+        for draft in fresh:
+            if _same(draft['prompt']) not in seen:
+                seen.add(_same(draft['prompt']))
+                drafts.append(draft)
+                added += 1
+        if not added:
+            break
     if not drafts:
         raise RagError('No grounded questions could be generated. Try a different topic.', 422)
-    return drafts, dropped, len(passages)
+    return drafts[:count], dropped, len(passages)

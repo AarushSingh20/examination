@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw, Clock, CheckCircle2, XCircle, FilePlus2, PencilLine } from 'lucide-react';
 import { api, errorMessage } from './api';
 import { Panel, Table, Chip, Notice, Button, useLoad, date } from './App.jsx';
+import ExamRunner from './ExamRunner.jsx';
 
 const PRESETS = [10, 20, 30, 45, 60, 90, 120];
 
@@ -93,59 +94,30 @@ function ExamCard({ exam, build, act, onAttempt, setMessage, update }) {
 
 /* ---------- Taking an exam ---------- */
 
-function fmt(ms) {
-    const s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-    const two = n => String(n).padStart(2, '0');
-    return h ? `${h}:${two(m)}:${two(r)}` : `${two(m)}:${two(r)}`;
-}
-
 export function TakeExam({ examId, onClose }) {
     const [attempt, setAttempt] = useState(null);
     const [answers, setAnswers] = useState({});
-    const [left, setLeft] = useState(null);
     const [error, setError] = useState('');
     const [result, setResult] = useState(null);
     const [sending, setSending] = useState(false);
     const offset = useRef(0);
+    const request = useRef(null);
     const sent = useRef(false);
-    const answersRef = useRef(answers);
-    answersRef.current = answers;
 
     useEffect(() => {
         let live = true;
-        api.post(`/individual/exams/${examId}/attempts`).then(({ data }) => {
+        // One start request per screen, even if React runs this effect twice in dev.
+        if (!request.current) request.current = api.post(`/individual/exams/${examId}/attempts`);
+        request.current.then(({ data }) => {
             if (!live) return;
             offset.current = new Date(data.server_now).getTime() - Date.now();
-            try { const saved = JSON.parse(sessionStorage.getItem(`examly_attempt_${data.id}`) || '{}'); setAnswers(saved); } catch { /* ignore */ }
+            try { setAnswers(JSON.parse(sessionStorage.getItem(`examly_attempt_${data.id}`) || '{}')); } catch { /* ignore */ }
             setAttempt(data);
         }).catch(e => live && setError(errorMessage(e)));
         return () => { live = false; };
     }, [examId]);
 
     useEffect(() => { if (attempt) sessionStorage.setItem(`examly_attempt_${attempt.id}`, JSON.stringify(answers)); }, [answers, attempt]);
-
-    async function submit() {
-        if (sent.current || !attempt) return;
-        sent.current = true; setSending(true);
-        try {
-            const { data } = await api.post(`/individual/attempts/${attempt.id}/submit`, { answers: answersRef.current });
-            sessionStorage.removeItem(`examly_attempt_${attempt.id}`);
-            setResult(data);
-        } catch (e) { setError(errorMessage(e)); setResult({ failed: true }); }
-        finally { setSending(false); }
-    }
-
-    useEffect(() => {
-        if (!attempt || result) return;
-        const tick = () => {
-            const remaining = new Date(attempt.expires_at).getTime() - (Date.now() + offset.current);
-            setLeft(remaining);
-            if (remaining <= 0) submit();
-        };
-        tick();
-        const id = setInterval(tick, 500);
-        return () => clearInterval(id);
-    }, [attempt, result]);
 
     useEffect(() => {
         if (!attempt || result) return;
@@ -154,13 +126,15 @@ export function TakeExam({ examId, onClose }) {
         return () => window.removeEventListener('beforeunload', warn);
     }, [attempt, result]);
 
-    const questions = attempt?.questions || [];
-    const answered = Object.keys(answers).length;
-
-    function finish() {
-        const missing = questions.length - answered;
-        if (missing > 0 && !window.confirm(`${missing} question${missing === 1 ? ' is' : 's are'} unanswered. Submit anyway?`)) return;
-        submit();
+    async function submit(finalAnswers) {
+        if (sent.current || !attempt) return;
+        sent.current = true; setSending(true);
+        try {
+            const { data } = await api.post(`/individual/attempts/${attempt.id}/submit`, { answers: finalAnswers });
+            sessionStorage.removeItem(`examly_attempt_${attempt.id}`);
+            setResult(data);
+        } catch (e) { setError(errorMessage(e)); setResult({ failed: true }); }
+        finally { setSending(false); }
     }
 
     if (result && !result.failed) return <div className="attempt-overlay"><div className="attempt-wrap">
@@ -174,28 +148,14 @@ export function TakeExam({ examId, onClose }) {
         <ReviewBody attemptId={result.id} />
     </div></div>;
 
-    if (error && !attempt) return <div className="attempt-overlay"><div className="attempt-wrap"><Notice message={error} /><button className="btn primary" onClick={onClose}>Back</button></div></div>;
-    if (result?.failed) return <div className="attempt-overlay"><div className="attempt-wrap"><Notice message={error} /><button className="btn primary" onClick={onClose}>Back to my exams</button></div></div>;
+    if (result?.failed || (error && !attempt)) return <div className="attempt-overlay"><div className="attempt-wrap"><Notice message={error} /><button className="btn primary" onClick={onClose}>Back to my exams</button></div></div>;
     if (!attempt) return <div className="attempt-overlay"><div className="attempt-wrap"><p className="muted">Starting your exam…</p></div></div>;
 
     return <div className="attempt-overlay">
-        <div className="attempt-bar">
-            <div><strong>{attempt.exam}</strong><small>{answered} of {questions.length} answered</small></div>
-            <div className={`timer ${left !== null && left < 60000 ? 'low' : ''}`}><Clock size={18} /> {left === null ? '--:--' : fmt(left)}</div>
-            <button className="btn primary" disabled={sending} onClick={finish}>{sending ? 'Submitting…' : 'Submit exam'}</button>
-        </div>
-        <div className="attempt-wrap">
-            <Notice message={error} />
-            {questions.map((q, i) => <div className="q-card" key={q.id}>
-                <div className="q-head"><span>Question {i + 1}</span><small>{q.marks} mark{q.marks === 1 ? '' : 's'}</small></div>
-                <p className="q-prompt">{q.prompt}</p>
-                <div className="q-options">{q.options.map((o, k) => <label key={k} className={`opt ${answers[q.id] === k ? 'picked' : ''}`}>
-                    <input type="radio" name={`q${q.id}`} checked={answers[q.id] === k} onChange={() => setAnswers({ ...answers, [q.id]: k })} />
-                    <span className="opt-letter">{String.fromCharCode(65 + k)}</span><span>{o}</span>
-                </label>)}</div>
-            </div>)}
-            <div className="inline-actions center"><button className="btn primary" disabled={sending} onClick={finish}>Submit exam</button></div>
-        </div>
+        <ExamRunner title={attempt.exam} questions={attempt.questions} answers={answers} setAnswers={setAnswers}
+            deadline={new Date(attempt.expires_at).getTime() - offset.current} onSubmit={submit} sending={sending}
+            onExit={() => { if (window.confirm('Leave for now? Your timer keeps running, and you can resume from My exams.')) onClose(); }}
+            note="You can change any answer until you submit. Your score and the correct answers appear straight away, and you can retake this exam whenever you like." error={error} />
     </div>;
 }
 

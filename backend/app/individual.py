@@ -144,7 +144,8 @@ def individual_back_to_draft(exam_id):
 def individual_start(exam_id):
     """Start now (or resume a running attempt). The timer begins here."""
     u = current_user()
-    exam = _mine(exam_id)
+    # Lock the exam row so two simultaneous start requests cannot both create an attempt.
+    exam = Exam.query.filter_by(id=exam_id, examiner_id=u.id, organization_id=u.organization_id).with_for_update().first()
     if exam is None:
         return fail('Exam not found', 404)
     if exam.status != 'published':
