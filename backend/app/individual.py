@@ -17,10 +17,11 @@ from sqlalchemy import func
 from .extensions import db
 from .models import Organization, User, Course, Exam, Question, SelfAttempt, utcnow
 from .authz import roles_required, current_user
-from .ratelimit import rate_limit
+from .ratelimit import rate_limit, locked_out, record_failure, clear_failures
 from .routes import api, payload, fail, positive_int
 
 MAX_MINUTES = 300
+MAX_EXAMS = 50  # per individual, to keep storage and AI usage bounded
 GRACE = timedelta(seconds=30)  # allowance for network delay when the timer hits zero
 
 
@@ -67,8 +68,13 @@ def individual_login():
     d = payload()
     email = str(d.get('email', '')).strip().lower()
     user = User.query.filter_by(email=email, role='individual').first()
+    throttle = f'login:individual:{email}'
+    if locked_out(throttle):
+        return fail('Too many failed attempts. Try again in a few minutes.', 429)
     if not user or not user.verify_password(str(d.get('password', ''))):
+        record_failure(throttle)
         return fail('Invalid email or password', 401)
+    clear_failures(throttle)
     return jsonify(user=user.to_dict(), access_token=create_access_token(identity=str(user.id)))
 
 
@@ -100,6 +106,8 @@ def individual_create_exam():
     title = str(payload().get('title', '')).strip()
     if not 2 <= len(title) <= 180:
         return fail('Give the exam a title of 2 to 180 characters')
+    if Exam.query.filter_by(examiner_id=u.id).count() >= MAX_EXAMS:
+        return fail(f'You can have at most {MAX_EXAMS} exams. Delete or reuse an existing one.', 409)
     course = Course.query.filter_by(organization_id=u.organization_id).first()
     exam = Exam(organization_id=u.organization_id, title=title, course_id=course.id, examiner_id=u.id,
                 duration_minutes=30, total_marks=0, status='draft')

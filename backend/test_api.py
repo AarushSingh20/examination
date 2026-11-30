@@ -268,3 +268,143 @@ def test_individual_exam_flow_and_server_side_timer(client):
     assert client.post(f'/api/individual/exams/{eid}/attempts', headers=other).status_code == 404
     assert client.get(f"/api/individual/attempts/{a['id']}", headers=other).status_code == 404
     assert client.get(f'/api/exams/{eid}/questions', headers=other).status_code == 404
+
+
+def test_cross_college_and_individual_cannot_reach_each_others_data(client):
+    """Every id-based route, probed with another tenant's ids, must refuse."""
+    ctx = open_exam(client, publish=True, slot=True)
+    eid, cid, qid, sid = ctx['exam']['id'], ctx['course']['id'], ctx['question']['id'], ctx['slot']['id']
+    token = join_token(client, ctx['admin'], eid)
+    student_a = {'Authorization': 'Bearer ' + join_register(client, token, 'sa@example.com', 'R9').json['access_token']}
+    booking = client.post('/api/bookings', headers=student_a, json={'slot_id': sid}).json
+
+    _, admin_b = register_college(client, 'Other College', 'o@other.edu')
+    me = solo_register(client, 'solo@example.com')
+    for who, h in (('other admin', admin_b), ('individual', me)):
+        probes = [
+            client.put(f'/api/courses/{cid}', headers=h, json={'code': 'X', 'title': 'Hacked'}),
+            client.delete(f'/api/courses/{cid}', headers=h),
+            client.patch(f'/api/exams/{eid}', headers=h, json={'title': 'Hacked'}),
+            client.patch(f'/api/exams/{eid}/status', headers=h, json={'status': 'closed'}),
+            client.get(f'/api/exams/{eid}/questions', headers=h),
+            client.post(f'/api/exams/{eid}/questions', headers=h, json={'prompt': 'x', 'options': ['a', 'b'], 'correct_index': 0}),
+            client.get(f'/api/exams/{eid}/roster', headers=h),
+            client.post(f'/api/exams/{eid}/join-link/regenerate', headers=h),
+            client.get(f'/api/exams/{eid}/sources', headers=h),
+            client.post(f'/api/exams/{eid}/paper/generate', headers=h, json={'topic': 'abc', 'count': 1, 'source_ids': [1]}),
+            client.post(f'/api/exams/{eid}/questions/bulk', headers=h, json={'questions': []}),
+            client.post('/api/slots', headers=h, json={'exam_id': eid, 'starts_at': '2099-01-01T00:00:00Z', 'capacity': 5}),
+            client.post('/api/bookings', headers=h, json={'slot_id': sid}),
+            client.post(f"/api/bookings/{booking['id']}/submit", headers=h, json={'answers': {}}),
+            client.post(f'/api/individual/exams/{eid}/attempts', headers=h),
+        ]
+        assert all(r.status_code in (400, 403, 404) for r in probes), (who, [r.status_code for r in probes])
+    # What each can list must not include college A's records.
+    assert client.get('/api/exams', headers=admin_b).json == []
+    assert client.get('/api/bookings', headers=admin_b).json == []
+    assert client.get('/api/results', headers=admin_b).json == []
+    assert client.get('/api/users', headers=admin_b).json[0]['email'] == 'o@other.edu'
+    assert client.get('/api/exams', headers=me).json == []
+
+
+def test_inactive_college_token_stops_working_and_headers_are_set(client):
+    admin = auth(client)
+    r = client.get('/api/auth/me', headers=admin)
+    assert r.status_code == 200
+    assert r.headers['X-Content-Type-Options'] == 'nosniff' and r.headers['Cache-Control'] == 'no-store'
+    with client.application.app_context():
+        Organization.query.first().is_active = False
+        db.session.commit()
+    db.session.expire_all()  # the test fixture shares one session across requests; real requests do not
+    assert client.get('/api/auth/me', headers=admin).status_code == 403
+    assert client.post('/api/auth/login', json={'college_code': 'TST-0001', 'email': 'admin@example.com', 'password': 'Password123'}).status_code == 401
+
+
+def test_same_email_in_two_colleges_and_as_individual_stays_separate(client):
+    code_b, admin_b = register_college(client, 'College B', 'shared@example.com')
+    # The same address in a second college and as an individual account is allowed...
+    assert client.post('/api/orgs/register', json={'college_name': 'College C', 'admin_name': 'H', 'email': 'shared@example.com', 'password': 'Password123'}).status_code == 201
+    solo = solo_register(client, 'shared@example.com')
+    # ...and each sign-in lands in exactly one workspace.
+    c = client.post('/api/auth/login', json={'college_code': code_b, 'email': 'shared@example.com', 'password': 'Password123'}).json
+    assert c['user']['role'] == 'admin' and c['user']['organization']['code'] == code_b
+    assert client.get('/api/auth/me', headers=solo).json['role'] == 'individual'
+    # But never twice inside one workspace.
+    assert client.post('/api/individual/register', json={'name': 'Dup', 'email': 'shared@example.com', 'password': 'Password123'}).status_code == 409
+
+
+def test_change_password_logs_out_other_sessions(client):
+    old = auth(client)
+    other_device = auth(client)
+    assert client.post('/api/auth/change-password', headers=old, json={'current_password': 'wrong', 'new_password': 'NewPassword9'}).status_code == 400
+    assert client.post('/api/auth/change-password', headers=old, json={'current_password': 'Password123', 'new_password': 'short'}).status_code == 400
+    assert client.post('/api/auth/change-password', headers=old, json={'current_password': 'Password123', 'new_password': 'Password123'}).status_code == 400
+    import time; time.sleep(1.1)  # token issue time has one-second resolution
+    r = client.post('/api/auth/change-password', headers=old, json={'current_password': 'Password123', 'new_password': 'NewPassword9'})
+    assert r.status_code == 200
+    assert client.get('/api/auth/me', headers=other_device).status_code == 401       # old sessions end
+    assert client.get('/api/auth/me', headers={'Authorization': 'Bearer ' + r.json['access_token']}).status_code == 200
+    assert client.post('/api/auth/login', json={'college_code': 'TST-0001', 'email': 'admin@example.com', 'password': 'Password123'}).status_code == 401
+    assert client.post('/api/auth/login', json={'college_code': 'TST-0001', 'email': 'admin@example.com', 'password': 'NewPassword9'}).status_code == 200
+
+
+def test_forgot_and_reset_password_flow(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr('app.accounts.send_email', lambda to, subject, text, html: sent.append((to, text)) or True)
+    solo_register(client, 'forgetful@example.com')
+    ask = lambda **b: client.post('/api/auth/forgot-password', json=b)
+
+    # Same answer whether or not the account exists; mail goes only to real accounts.
+    a = ask(college_code='TST-0001', email='teacher@example.com')
+    b = ask(college_code='TST-0001', email='nobody@example.com')
+    assert a.status_code == b.status_code == 200 and a.json == b.json
+    assert [to for to, _ in sent] == ['teacher@example.com']
+    ask(email='forgetful@example.com')                       # individual: no college code
+    assert sent[-1][0] == 'forgetful@example.com'
+    ask(college_code='TST-0001', email='forgetful@example.com')   # individual is not a college user
+    assert len(sent) == 2
+
+    import re
+    token = re.search(r'/reset-password/(\S+)', sent[0][1]).group(1)
+    assert client.post('/api/auth/reset-password', json={'token': token, 'new_password': 'short'}).status_code == 400
+    assert client.post('/api/auth/reset-password', json={'token': 'not-a-token', 'new_password': 'BrandNew123'}).status_code == 400
+    assert client.post('/api/auth/reset-password', json={'token': token, 'new_password': 'BrandNew123'}).status_code == 200
+    assert client.post('/api/auth/reset-password', json={'token': token, 'new_password': 'Another12345'}).status_code == 400  # one use only
+    assert client.post('/api/auth/login', json={'college_code': 'TST-0001', 'email': 'teacher@example.com', 'password': 'BrandNew123'}).status_code == 200
+
+    # A newer request cancels the older link; expired links are refused.
+    ask(college_code='TST-0001', email='teacher@example.com'); first = re.search(r'/reset-password/(\S+)', sent[-1][1]).group(1)
+    ask(college_code='TST-0001', email='teacher@example.com'); second = re.search(r'/reset-password/(\S+)', sent[-1][1]).group(1)
+    assert client.post('/api/auth/reset-password', json={'token': first, 'new_password': 'Whatever1234'}).status_code == 400
+    from app.models import PasswordReset
+    with client.application.app_context():
+        for row in PasswordReset.query.filter_by(used_at=None):
+            row.expires_at = utcnow() - timedelta(minutes=1)
+        db.session.commit()
+    assert client.post('/api/auth/reset-password', json={'token': second, 'new_password': 'Whatever1234'}).status_code == 400
+
+
+def test_google_sign_in_for_individuals(client, monkeypatch):
+    claims = {'email': 'gina@example.com', 'sub': 'g-123', 'name': 'Gina G', 'email_verified': 'true'}
+    monkeypatch.setattr('app.accounts.verify_google_credential', lambda c: claims if c == 'good-credential-token-0123456789' else None)
+    go = lambda c='good-credential-token-0123456789': client.post('/api/individual/google', json={'credential': c})
+    assert go('bad').status_code == 401
+    first = go()
+    assert first.status_code == 200 and first.json['user']['role'] == 'individual' and first.json['user']['email'] == 'gina@example.com'
+    h = {'Authorization': 'Bearer ' + first.json['access_token']}
+    assert client.get('/api/individual/exams', headers=h).status_code == 200
+    assert go().json['user']['id'] == first.json['user']['id']                 # same account next time
+    # Password sign-in is impossible until she sets one through "forgot password".
+    assert client.post('/api/individual/login', json={'email': 'gina@example.com', 'password': 'anything-guessed'}).status_code == 401
+
+    # Pre-hijack: someone registered the victim's address with their own password first.
+    claims.update(email='victim@example.com', sub='g-999')
+    client.post('/api/individual/register', json={'name': 'Attacker', 'email': 'victim@example.com', 'password': 'AttackerPass1'})
+    assert go().status_code == 200
+    assert client.post('/api/individual/login', json={'email': 'victim@example.com', 'password': 'AttackerPass1'}).status_code == 401
+
+    # Verification itself: wrong audience, missing client id and unverified email are refused.
+    from app import accounts
+    monkeypatch.undo()
+    assert accounts.verify_google_credential('x' * 50) is None            # GOOGLE_CLIENT_ID not configured
+    assert client.get('/api/public-config').json == {'google_client_id': None}

@@ -125,14 +125,31 @@ def test_validation_and_published_lock(ctx):
 def test_rate_limit_and_secret_check():
     from app import ratelimit
     ratelimit._hits.clear()
+    ratelimit._fails.clear()
     app = create_app({'TESTING': True, 'SQLALCHEMY_DATABASE_URI': 'sqlite://',
                       'JWT_SECRET_KEY': 'k', 'RATELIMIT_ENABLED': True})
     with app.app_context():
         db.create_all()
         client = app.test_client()
-        codes = [client.post('/api/auth/login', json={'email': 'a@b.c', 'password': 'x'}).status_code
-                 for _ in range(12)]
+        codes = [client.post('/api/auth/login', json={'email': f'a{i}@b.c', 'password': 'x'}).status_code
+                 for i in range(12)]
         assert codes[:10] == [401] * 10 and codes[10] == 429
         db.drop_all()
     with pytest.raises(RuntimeError):
         create_app({'SQLALCHEMY_DATABASE_URI': 'sqlite://', 'JWT_SECRET_KEY': 'replace-with-a-strong-random-secret'})
+
+
+def test_account_lockout_after_repeated_failures():
+    from app import ratelimit
+    ratelimit._hits.clear()
+    ratelimit._fails.clear()
+    app = create_app({'TESTING': True, 'SQLALCHEMY_DATABASE_URI': 'sqlite://',
+                      'JWT_SECRET_KEY': 'k', 'RATELIMIT_ENABLED': True})
+    with app.app_context():
+        db.create_all()
+        client = app.test_client()
+        body = {'email': 'victim@b.c', 'password': 'wrong-password'}
+        codes = [client.post('/api/individual/login', json=body).status_code for _ in range(9)]
+        assert codes[:8] == [401] * 8 and codes[8] == 429
+        db.drop_all()
+    ratelimit._fails.clear()

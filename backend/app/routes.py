@@ -20,8 +20,9 @@ from .extensions import db
 from .models import Organization, User, Course, Enrollment, Exam, ExamInvitation, Notification, SourceDocument, Availability, ExamSlot, Booking, Question, Submission, SourceChunk, utcnow
 from .authz import roles_required, current_user
 from . import rag
-from .ratelimit import rate_limit
+from .ratelimit import rate_limit, locked_out, record_failure, clear_failures
 
+MAX_SOURCES_PER_EXAM = 20
 api = Blueprint('routes', __name__)
 
 
@@ -117,8 +118,13 @@ def login():
     email = str(d.get('email', '')).strip().lower()
     org = Organization.query.filter_by(code=str(d.get('college_code', '')).strip().upper(), is_active=True).first()
     user = User.query.filter_by(organization_id=org.id, email=email).first() if org else None
+    throttle = f"login:{str(d.get('college_code', '')).strip().upper()}:{email}"
+    if locked_out(throttle):
+        return fail('Too many failed attempts. Try again in a few minutes.', 429)
     if not user or not user.verify_password(str(d.get('password', ''))):
+        record_failure(throttle)
         return fail('Invalid college code, email or password', 401)
+    clear_failures(throttle)
     wanted = d.get('role')
     if wanted and wanted != user.role:
         return fail(f'This account is not a {wanted} account. Choose the role you registered with.', 403)
@@ -867,6 +873,9 @@ def exam_sources(exam_id):
     if not pages:
         return fail('PDF has no pages', 422)
 
+    if SourceDocument.query.filter_by(exam_id=exam_id).count() >= MAX_SOURCES_PER_EXAM:
+        return fail(f'An exam can have at most {MAX_SOURCES_PER_EXAM} PDFs', 409)
+
     # Serialize same-exam uploads and recheck assignment before saving.
     if assigned.with_for_update().first() is None:
         return fail('Assigned exam not found', 404)
@@ -1272,3 +1281,4 @@ def regenerate_join_link(exam_id):
 
 
 from . import individual  # noqa: E402,F401  (registers the /individual routes on `api`)
+from . import accounts  # noqa: E402,F401  (password and Google sign-in routes)

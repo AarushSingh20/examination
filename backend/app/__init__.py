@@ -27,6 +27,14 @@ def create_app(config_override=None):
         db.session.rollback()
         return jsonify(error='Record conflicts with an existing entry'), 409
 
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+        response.headers.setdefault('X-Frame-Options', 'DENY')
+        response.headers.setdefault('Referrer-Policy', 'no-referrer')
+        response.headers.setdefault('Cache-Control', 'no-store')
+        return response
+
     @app.get('/api/health')
     def health():
         return jsonify(status='ok', application='examination')

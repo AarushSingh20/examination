@@ -47,6 +47,9 @@ class User(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default='student', index=True)
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    # Tokens issued before this moment are rejected (set on password change/reset).
+    password_changed_at = db.Column(db.DateTime)
+    google_sub = db.Column(db.String(64), unique=True)
     organization = db.relationship('Organization')
 
     __table_args__ = (
@@ -311,3 +314,15 @@ class SelfAttempt(db.Model):
                 'started_at': self.started_at.isoformat() + 'Z', 'expires_at': self.expires_at.isoformat() + 'Z',
                 'submitted_at': self.submitted_at.isoformat() + 'Z' if self.submitted_at else None,
                 'score': self.score, 'max_score': self.max_score}
+
+
+class PasswordReset(db.Model):
+    """One-time password reset link. Only a SHA-256 of the token is stored."""
+    __tablename__ = 'password_resets'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    used_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    user = db.relationship('User')

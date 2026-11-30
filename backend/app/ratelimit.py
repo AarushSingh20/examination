@@ -39,3 +39,44 @@ def rate_limit(limit, seconds, per_user=False):
             return fn(*args, **kwargs)
         return wrapper
     return decorator
+
+
+# Failed sign-ins per account: slows password guessing that is spread over many IP addresses.
+_fails = defaultdict(deque)
+FAIL_LIMIT, FAIL_WINDOW = 8, 15 * 60
+
+
+def locked_out(key):
+    if current_app.config.get('TESTING') and not current_app.config.get('RATELIMIT_ENABLED'):
+        return False
+    now = time.monotonic()
+    with _lock:
+        window = _fails[key]
+        while window and now - window[0] > FAIL_WINDOW:
+            window.popleft()
+        return len(window) >= FAIL_LIMIT
+
+
+def record_failure(key):
+    with _lock:
+        _fails[key].append(time.monotonic())
+
+
+def clear_failures(key):
+    with _lock:
+        _fails.pop(key, None)
+
+
+def allow(key, limit, seconds):
+    """True if `key` has made fewer than `limit` calls in the last `seconds`; records the call."""
+    if current_app.config.get('TESTING') and not current_app.config.get('RATELIMIT_ENABLED'):
+        return True
+    now = time.monotonic()
+    with _lock:
+        window = _hits[('allow', key)]
+        while window and now - window[0] > seconds:
+            window.popleft()
+        if len(window) >= limit:
+            return False
+        window.append(now)
+        return True
