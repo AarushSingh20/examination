@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Routes, Route, Navigate, Link, useNavigate, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate, Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, ClipboardList, Copy, GraduationCap, School, ShieldCheck, UserRound, Check } from 'lucide-react';
 import { api, errorMessage } from './api';
 
@@ -48,6 +48,43 @@ function Landing() {
     </Shell>;
 }
 
+let googleScript;
+function loadGoogle() {
+    googleScript = googleScript || new Promise((resolve, reject) => {
+        if (window.google?.accounts?.id) return resolve();
+        const tag = document.createElement('script');
+        tag.src = 'https://accounts.google.com/gsi/client'; tag.async = true;
+        tag.onload = resolve; tag.onerror = reject;
+        document.head.appendChild(tag);
+    });
+    return googleScript;
+}
+
+/** "Continue with Google". Shown only when the backend has GOOGLE_CLIENT_ID set. */
+function GoogleButton({ onLogin, onError }) {
+    const holder = React.useRef(null);
+    const [clientId, setClientId] = useState(null);
+    useEffect(() => { api.get('/public-config').then(r => setClientId(r.data.google_client_id)).catch(() => { }); }, []);
+    useEffect(() => {
+        if (!clientId || !holder.current) return;
+        let live = true;
+        loadGoogle().then(() => {
+            if (!live || !holder.current) return;
+            window.google.accounts.id.initialize({
+                client_id: clientId,
+                callback: async ({ credential }) => {
+                    try { const { data } = await api.post('/individual/google', { credential }); onLogin(data); }
+                    catch (err) { onError(errorMessage(err)); }
+                },
+            });
+            window.google.accounts.id.renderButton(holder.current, { theme: 'outline', size: 'large', text: 'continue_with', width: 320 });
+        }).catch(() => onError('Could not load Google sign-in'));
+        return () => { live = false; };
+    }, [clientId]);
+    if (!clientId) return null;
+    return <div className="google-wrap"><div className="or-line"><span>or</span></div><div ref={holder} className="google-btn" /></div>;
+}
+
 function Individual({ onLogin, busy, setBusy }) {
     const [mode, setMode] = useState('register');
     const [form, setForm] = useState({ name: '', email: '', password: '' });
@@ -74,7 +111,9 @@ function Individual({ onLogin, busy, setBusy }) {
                 <Field label="Password"><input type="password" autoComplete="new-password" name="password" value={form.password} onChange={set} required minLength={register ? 8 : undefined} placeholder={register ? 'At least 8 characters' : 'Your password'} /></Field>
                 {error && <div className="alert error">{error}</div>}
                 <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'}</button>
+                {!register && <Link className="forgot-link" to="/forgot-password?type=individual">Forgot password?</Link>}
             </form>
+            <GoogleButton onLogin={onLogin} onError={setError} />
             <p className="entry-switch muted">
                 {register ? 'Already have an account?' : 'New to EXAMLY?'}{' '}
                 <button type="button" className="text-button" onClick={() => { setMode(register ? 'login' : 'register'); setError(''); }}>{register ? 'Sign in' : 'Create an account'}</button>
@@ -186,6 +225,7 @@ function CollegeLogin({ onLogin, busy, setBusy }) {
                 <Field label="Password"><input type="password" autoComplete="new-password" name="password" value={form.password} onChange={set} required placeholder="Your password" /></Field>
                 {error && <div className="alert error">{error}</div>}
                 <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : 'Sign in'}</button>
+                <Link className="forgot-link" to="/forgot-password?type=college">Forgot password?</Link>
             </form>
             <p className="entry-switch muted">{hint}</p>
         </div>
@@ -291,6 +331,66 @@ export function JoinLoggedIn({ user }) {
     return <Shell back="/">{body}</Shell>;
 }
 
+function ForgotPassword() {
+    const [params] = useSearchParams();
+    const college = params.get('type') === 'college';
+    const [form, setForm] = useState({ college_code: '', email: '' });
+    const [state, setState] = useState({ busy: false, done: '', error: '' });
+    const set = e => setForm({ ...form, [e.target.name]: e.target.value });
+
+    async function submit(e) {
+        e.preventDefault(); setState({ busy: true, done: '', error: '' });
+        try {
+            const { data } = await api.post('/auth/forgot-password', college ? form : { email: form.email });
+            setState({ busy: false, done: data.message, error: '' });
+        } catch (err) { setState({ busy: false, done: '', error: errorMessage(err) }); }
+    }
+
+    return <Shell back={college ? '/college/login' : '/individual'}>
+        <div className="entry-card">
+            <h2>Reset your password</h2>
+            <p className="muted">Enter your {college ? 'college code and ' : ''}email. We will send you a link to choose a new password.</p>
+            {state.done ? <div className="alert success">{state.done}</div> :
+                <form onSubmit={submit} className="entry-form" autoComplete="off">
+                    {college && <Field label="College code"><input name="college_code" value={form.college_code} onChange={set} required placeholder="e.g. SUN-4821" autoCapitalize="characters" /></Field>}
+                    <Field label="Email"><input type="email" autoComplete="off" name="email" value={form.email} onChange={set} required placeholder="you@example.com" /></Field>
+                    {state.error && <div className="alert error">{state.error}</div>}
+                    <button className="btn primary wide" disabled={state.busy}>{state.busy ? 'Sending…' : 'Send reset link'}</button>
+                </form>}
+        </div>
+    </Shell>;
+}
+
+function ResetPassword() {
+    const { token } = useParams();
+    const [form, setForm] = useState({ new_password: '', confirm: '' });
+    const [state, setState] = useState({ busy: false, done: false, error: '' });
+    const set = e => setForm({ ...form, [e.target.name]: e.target.value });
+
+    async function submit(e) {
+        e.preventDefault();
+        if (form.new_password !== form.confirm) return setState({ busy: false, done: false, error: 'The passwords do not match' });
+        setState({ busy: true, done: false, error: '' });
+        try { await api.post('/auth/reset-password', { token, new_password: form.new_password }); setState({ busy: false, done: true, error: '' }); }
+        catch (err) { setState({ busy: false, done: false, error: errorMessage(err) }); }
+    }
+
+    return <Shell back="/">
+        <div className="entry-card">
+            <h2>Choose a new password</h2>
+            {state.done ? <>
+                <div className="alert success">Password updated. You can sign in now.</div>
+                <p className="entry-switch muted"><Link to="/">Go to sign in</Link></p>
+            </> : <form onSubmit={submit} className="entry-form" autoComplete="off">
+                <Field label="New password"><input type="password" autoComplete="new-password" name="new_password" value={form.new_password} onChange={set} required minLength={8} maxLength={128} placeholder="At least 8 characters" /></Field>
+                <Field label="Confirm new password"><input type="password" autoComplete="new-password" name="confirm" value={form.confirm} onChange={set} required minLength={8} /></Field>
+                {state.error && <div className="alert error">{state.error} {state.error.includes('expired') && <Link to="/">Start again</Link>}</div>}
+                <button className="btn primary wide" disabled={state.busy}>{state.busy ? 'Saving…' : 'Update password'}</button>
+            </form>}
+        </div>
+    </Shell>;
+}
+
 export default function Entry({ onLogin, busy, setBusy }) {
     return <Routes>
         <Route path="/" element={<Landing />} />
@@ -298,6 +398,8 @@ export default function Entry({ onLogin, busy, setBusy }) {
         <Route path="/college" element={<CollegeHome />} />
         <Route path="/college/register" element={<CollegeRegister onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="/college/login" element={<CollegeLogin onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password/:token" element={<ResetPassword />} />
         <Route path="/join/:token" element={<JoinPage onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>;

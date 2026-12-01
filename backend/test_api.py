@@ -394,8 +394,18 @@ def test_google_sign_in_for_individuals(client, monkeypatch):
     h = {'Authorization': 'Bearer ' + first.json['access_token']}
     assert client.get('/api/individual/exams', headers=h).status_code == 200
     assert go().json['user']['id'] == first.json['user']['id']                 # same account next time
-    # Password sign-in is impossible until she sets one through "forgot password".
+    # Password sign-in is impossible until she sets one.
     assert client.post('/api/individual/login', json={'email': 'gina@example.com', 'password': 'anything-guessed'}).status_code == 401
+    assert client.get('/api/auth/me', headers=h).json['has_password'] is False
+    # She can choose a first password without a "current" one; after that it is required.
+    assert client.post('/api/auth/change-password', headers=h, json={'new_password': 'short'}).status_code == 400
+    import time; time.sleep(1.1)
+    set_first = client.post('/api/auth/change-password', headers=h, json={'new_password': 'MyOwnPass123'})
+    assert set_first.status_code == 200
+    h2 = {'Authorization': 'Bearer ' + set_first.json['access_token']}
+    assert client.get('/api/auth/me', headers=h2).json['has_password'] is True
+    assert client.post('/api/individual/login', json={'email': 'gina@example.com', 'password': 'MyOwnPass123'}).status_code == 200
+    assert client.post('/api/auth/change-password', headers=h2, json={'new_password': 'Another12345'}).status_code == 400
 
     # Pre-hijack: someone registered the victim's address with their own password first.
     claims.update(email='victim@example.com', sub='g-999')

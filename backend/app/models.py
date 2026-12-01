@@ -50,6 +50,8 @@ class User(db.Model):
     # Tokens issued before this moment are rejected (set on password change/reset).
     password_changed_at = db.Column(db.DateTime)
     google_sub = db.Column(db.String(64), unique=True)
+    # False for accounts created through Google until the person chooses a password themselves.
+    password_set = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     organization = db.relationship('Organization')
 
     __table_args__ = (
@@ -67,7 +69,8 @@ class User(db.Model):
 
     def to_dict(self):
         return {'id': self.id, 'name': self.name, 'email': self.email, 'role': self.role,
-                'roll_no': self.roll_no, 'organization': self.organization.to_dict()}
+                'roll_no': self.roll_no, 'has_password': self.password_set,
+                'organization': self.organization.to_dict()}
 
 class Course(db.Model):
     __tablename__ = 'courses'

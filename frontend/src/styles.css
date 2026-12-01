@@ -2151,3 +2151,99 @@ legend {
         grid-template-columns: repeat(6, 1fr);
     }
 }
+
+/* ---- Account, forgot password, Google ---- */
+.forgot-link {
+    align-self: center;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--brand-dark);
+    text-decoration: none;
+}
+
+.forgot-link:hover {
+    text-decoration: underline;
+}
+
+.google-wrap {
+    margin-top: 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+}
+
+.or-line {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: #94A3B8;
+    font-size: 13px;
+}
+
+.or-line::before,
+.or-line::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-soft);
+}
+
+.google-btn {
+    min-height: 44px;
+}
+
+.alert.success {
+    background: #ECFDF3;
+    border: 1px solid #ABEFC6;
+    color: #067647;
+    padding: 12px 14px;
+    border-radius: 10px;
+}
+
+.account-list {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+}
+
+.account-list dt {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: #64748B;
+}
+
+.account-list dd {
+    margin: 4px 0 0;
+    font-weight: 600;
+    color: var(--navy);
+    word-break: break-word;
+}
+
+.account-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 420px;
+    align-items: flex-start;
+}
+
+.account-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--navy);
+}
+
+.account-form input {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font: inherit;
+}

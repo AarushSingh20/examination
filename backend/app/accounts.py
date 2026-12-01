@@ -41,12 +41,14 @@ def _fresh_token(user):
 def change_password():
     u = current_user()
     d = payload()
-    if not u.verify_password(str(d.get('current_password', ''))):
+    # A Google-only account has no password it knows yet, so it may set a first one.
+    if u.password_set and not u.verify_password(str(d.get('current_password', ''))):
         return fail('Current password is incorrect', 400)
-    problem = _check_new_password(d.get('new_password'), d.get('current_password'))
+    problem = _check_new_password(d.get('new_password'), d.get('current_password') if u.password_set else None)
     if problem:
         return fail(problem)
     u.set_password(d['new_password'])
+    u.password_set = True
     u.password_changed_at = utcnow()
     db.session.commit()
     # Every older token (other devices) stops working; hand back a new one for this session.
@@ -99,6 +101,7 @@ def reset_password():
     if reset is None or reset.expires_at < utcnow() or not reset.user.organization.is_active:
         return fail('This reset link is invalid or has expired. Request a new one.', 400)
     reset.user.set_password(d['new_password'])
+    reset.user.password_set = True
     reset.user.password_changed_at = utcnow()
     reset.used_at = utcnow()
     PasswordReset.query.filter_by(user_id=reset.user_id, used_at=None).update({'used_at': utcnow()})
@@ -154,13 +157,14 @@ def individual_google():
             # who pre-registered this address with a password of their own is locked out.
             user.google_sub = sub
             user.set_password(secrets.token_urlsafe(32))
+            user.password_set = False
             user.password_changed_at = utcnow()
         else:
             name = (info.get('name') or email.split('@')[0])[:120]
             org = Organization(name=name[:150] + ' (personal)', code='SOLO-' + secrets.token_hex(5).upper())
             db.session.add(org)
             db.session.flush()
-            user = User(organization_id=org.id, name=name, email=email, role='individual', google_sub=sub)
+            user = User(organization_id=org.id, name=name, email=email, role='individual', google_sub=sub, password_set=False)
             user.set_password(secrets.token_urlsafe(32))
             db.session.add_all([user, Course(organization_id=org.id, code='SELF', title='My practice')])
         db.session.commit()
