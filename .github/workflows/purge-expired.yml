@@ -1,0 +1,28 @@
+# Daily deletion of uploaded PDFs older than 30 days (storage object + database rows).
+# Repository secrets needed (same values as backend/.env):
+#   DATABASE_URL (the postgresql+pg8000://... one), JWT_SECRET_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY
+name: Purge expired PDFs
+on:
+  schedule:
+    - cron: "0 21 * * *"   # 02:30 IST every day
+  workflow_dispatch: {}
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m flask --app run:app purge-expired

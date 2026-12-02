@@ -180,6 +180,8 @@ class Submission(db.Model):
     score = db.Column(db.Integer, nullable=False)
     max_score = db.Column(db.Integer, nullable=False)
     submitted_at = db.Column(db.DateTime, default=utcnow)
+    # How many times the student left the exam tab/window (reported by the browser, advisory only).
+    tab_switches = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     booking = db.relationship('Booking')
 
     def to_dict(self):
@@ -327,5 +329,7 @@ class PasswordReset(db.Model):
     token_hash = db.Column(db.String(64), nullable=False, unique=True)
     expires_at = db.Column(db.DateTime, nullable=False)
     used_at = db.Column(db.DateTime)
+    # 'reset' = password reset link, 'delete' = account deletion confirmation link
+    purpose = db.Column(db.String(16), nullable=False, default='reset', server_default='reset')
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     user = db.relationship('User')

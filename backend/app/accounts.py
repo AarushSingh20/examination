@@ -13,7 +13,8 @@ from flask import current_app, jsonify
 from flask_jwt_extended import create_access_token
 
 from .extensions import db
-from .models import Organization, User, Course, PasswordReset, utcnow
+from .models import (Organization, User, Course, Exam, Question, SelfAttempt, SourceDocument, Booking,
+                     Submission, Enrollment, Availability, Notification, ExamInvitation, PasswordReset, utcnow)
 from .authz import roles_required, current_user
 from .emailer import send_email
 from .ratelimit import rate_limit, allow
@@ -73,7 +74,7 @@ def forgot_password():
     else:
         user = User.query.filter_by(email=email, role='individual').first()
     if user is not None:
-        PasswordReset.query.filter_by(user_id=user.id, used_at=None).update({'used_at': utcnow()})
+        PasswordReset.query.filter_by(user_id=user.id, used_at=None, purpose='reset').update({'used_at': utcnow()})
         token = secrets.token_urlsafe(32)
         db.session.add(PasswordReset(user_id=user.id, token_hash=hashlib.sha256(token.encode()).hexdigest(),
                                      expires_at=utcnow() + timedelta(minutes=RESET_MINUTES)))
@@ -97,14 +98,14 @@ def reset_password():
     if problem:
         return fail(problem)
     digest = hashlib.sha256(str(d.get('token', '')).encode()).hexdigest()
-    reset = PasswordReset.query.filter_by(token_hash=digest, used_at=None).with_for_update().first()
+    reset = PasswordReset.query.filter_by(token_hash=digest, used_at=None, purpose='reset').with_for_update().first()
     if reset is None or reset.expires_at < utcnow() or not reset.user.organization.is_active:
         return fail('This reset link is invalid or has expired. Request a new one.', 400)
     reset.user.set_password(d['new_password'])
     reset.user.password_set = True
     reset.user.password_changed_at = utcnow()
     reset.used_at = utcnow()
-    PasswordReset.query.filter_by(user_id=reset.user_id, used_at=None).update({'used_at': utcnow()})
+    PasswordReset.query.filter_by(user_id=reset.user_id, used_at=None, purpose='reset').update({'used_at': utcnow()})
     db.session.commit()
     return jsonify(message='Password updated. You can sign in now.')
 
@@ -171,3 +172,94 @@ def individual_google():
     if user.role != 'individual':
         return fail('Google sign-in is for individual accounts only', 403)
     return jsonify(user=user.to_dict(), access_token=_fresh_token(user))
+
+
+DELETE_MINUTES = 30
+
+
+@api.post('/auth/delete-account/request')
+@roles_required('individual', 'student', 'examiner')
+@rate_limit(3, 3600, per_user=True)
+def delete_account_request():
+    """Step 1: email a one-time confirmation link. Nothing is deleted yet."""
+    u = current_user()
+    # Google-only accounts have no password yet; for them the emailed link is the check.
+    if u.password_set and not u.verify_password(str(payload().get('password', ''))):
+        return fail('Password is incorrect', 400)
+    PasswordReset.query.filter_by(user_id=u.id, used_at=None, purpose='delete').update({'used_at': utcnow()})
+    token = secrets.token_urlsafe(32)
+    db.session.add(PasswordReset(user_id=u.id, purpose='delete', token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                                 expires_at=utcnow() + timedelta(minutes=DELETE_MINUTES)))
+    db.session.commit()
+    link = f"{current_app.config['FRONTEND_ORIGIN'].rstrip('/')}/confirm-delete/{quote(token)}"
+    sent = send_email(
+        u.email, 'Confirm deleting your EXAMLY account',
+        f'Hi {u.name},\n\nYou asked to permanently delete your EXAMLY account. Open this link within '
+        f'{DELETE_MINUTES} minutes to confirm:\n{link}\n\nEverything is erased and cannot be recovered. '
+        'If this was not you, ignore this email and change your password.',
+        f'<p>Hi {escape(u.name)},</p><p>You asked to permanently delete your EXAMLY account. '
+        f'<a href="{escape(link)}">Confirm deletion</a> (valid for {DELETE_MINUTES} minutes).</p>'
+        '<p>Everything is erased and cannot be recovered. If this was not you, ignore this email '
+        'and change your password.</p>')
+    if not sent and not current_app.config.get('TESTING') and not os.environ.get('FLASK_DEBUG') == '1':
+        return fail('We could not send the confirmation email. Please try again later.', 502)
+    return jsonify(message=f'We emailed a confirmation link to {u.email}. Your account is deleted only after you open it.')
+
+
+def _erase_individual(user):
+    from .retention import purge_source
+    org_id = user.organization_id
+    exam_ids = [e.id for e in Exam.query.filter_by(organization_id=org_id)]
+    for doc in SourceDocument.query.filter(SourceDocument.exam_id.in_(exam_ids)).all() if exam_ids else []:
+        purge_source(doc)
+    if exam_ids:
+        SelfAttempt.query.filter(SelfAttempt.exam_id.in_(exam_ids)).delete(synchronize_session=False)
+        Question.query.filter(Question.exam_id.in_(exam_ids)).delete(synchronize_session=False)
+        ExamInvitation.query.filter(ExamInvitation.exam_id.in_(exam_ids)).delete(synchronize_session=False)
+        Exam.query.filter(Exam.id.in_(exam_ids)).delete(synchronize_session=False)
+    SelfAttempt.query.filter_by(user_id=user.id).delete()
+    Course.query.filter_by(organization_id=org_id).delete()
+    return org_id
+
+
+def _erase_college_member(user):
+    """A student or examiner leaves; the college keeps its courses, exams and questions."""
+    from .retention import purge_source
+    if user.role == 'student':
+        booking_ids = [b.id for b in Booking.query.filter_by(student_id=user.id)]
+        if booking_ids:
+            Submission.query.filter(Submission.booking_id.in_(booking_ids)).delete(synchronize_session=False)
+        Booking.query.filter_by(student_id=user.id).delete()
+        Enrollment.query.filter_by(student_id=user.id).delete()
+    else:
+        for doc in SourceDocument.query.filter_by(uploaded_by=user.id).all():
+            purge_source(doc)
+        Exam.query.filter_by(examiner_id=user.id).update({'examiner_id': None})  # exam becomes unassigned
+        Availability.query.filter_by(examiner_id=user.id).delete()
+        ExamInvitation.query.filter_by(examiner_id=user.id).delete()
+
+
+@api.post('/auth/delete-account/confirm')
+@rate_limit(10, 900)
+def delete_account_confirm():
+    """Step 2: the emailed token erases the account and every row and file that belongs to it."""
+    digest = hashlib.sha256(str(payload().get('token', '')).encode()).hexdigest()
+    token = PasswordReset.query.filter_by(token_hash=digest, used_at=None, purpose='delete').with_for_update().first()
+    if token is None or token.expires_at < utcnow() or token.user.role not in ('individual', 'student', 'examiner'):
+        return fail('This confirmation link is invalid or has expired. Request a new one from your account page.', 400)
+    user = token.user
+    try:
+        org_id = _erase_individual(user) if user.role == 'individual' else _erase_college_member(user)
+    except Exception:
+        db.session.rollback()
+        return fail('Could not remove your files from storage. Nothing was deleted; please try again.', 502)
+    uid, individual = user.id, user.role == 'individual'
+    Notification.query.filter_by(recipient_id=uid).delete()
+    PasswordReset.query.filter_by(user_id=uid).delete()
+    db.session.expunge(token)
+    db.session.expunge(user)
+    User.query.filter_by(id=uid).delete()
+    if individual:
+        Organization.query.filter_by(id=org_id).delete()
+    db.session.commit()
+    return jsonify(message='Your account and all of its data have been deleted.')

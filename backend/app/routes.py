@@ -186,6 +186,22 @@ def create_examiner():
     db.session.commit()
     return jsonify(u.to_dict()), 201
 
+@api.post('/users/<int:user_id>/reset-password')
+@roles_required('admin')
+@rate_limit(20, 3600, per_user=True)
+def admin_reset_password(user_id):
+    """Admin sets a one-time temporary password for a student or examiner of the same college."""
+    target = User.query.filter_by(id=user_id, organization_id=org_id()).first()
+    if target is None or target.role not in ('student', 'examiner'):
+        return fail('User not found', 404)
+    alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    temporary = ''.join(secrets.choice(alphabet) for _ in range(12))
+    target.set_password(temporary)
+    target.password_set = True
+    target.password_changed_at = utcnow()  # signs them out everywhere
+    db.session.commit()
+    return jsonify(user=target.to_dict(), temporary_password=temporary)
+
 @api.get('/courses')
 @roles_required('admin', 'examiner', 'student')
 def courses():
@@ -539,7 +555,9 @@ def submit(booking_id):
     questions = Question.query.filter_by(exam_id=b.slot.exam_id).all()
     score = sum(q.marks for q in questions if type(answers.get(str(q.id))) is int and answers[str(q.id)] == q.correct_index)
     max_score = sum(q.marks for q in questions)
-    submission = Submission(booking_id=b.id, answers=answers, score=score, max_score=max_score)
+    switches = payload().get('tab_switches', 0)
+    switches = switches if type(switches) is int and 0 <= switches <= 999 else 0
+    submission = Submission(booking_id=b.id, answers=answers, score=score, max_score=max_score, tab_switches=switches)
     db.session.add(submission)
     db.session.commit()
     return jsonify(submission.to_dict()), 201
@@ -585,7 +603,7 @@ def exam_roster(exam_id):
     for sid, sub in done.items():
         st = sub.booking.student
         attended.append({'student_id': sid, 'name': st.name, 'email': st.email, 'roll_no': st.roll_no,
-                         'score': sub.score, 'max_score': sub.max_score,
+                         'score': sub.score, 'max_score': sub.max_score, 'tab_switches': sub.tab_switches,
                          'submitted_at': sub.submitted_at.isoformat() + 'Z'})
     attended.sort(key=lambda r: (-r['score'], r['name']))
     return jsonify(exam={'id': exam.id, 'title': exam.title, 'total_marks': exam.total_marks},
@@ -833,8 +851,10 @@ def store_source_pdf(key, contents):
 
 
 def source_summary(doc):
+    from .retention import expires_at
     return {'id': doc.id, 'exam_id': doc.exam_id, 'filename': doc.original_filename,
-            'status': doc.status, 'page_count': doc.page_count}
+            'status': doc.status, 'page_count': doc.page_count,
+            'expires_at': expires_at(doc).isoformat() + 'Z'}
 
 
 @api.route('/exams/<int:exam_id>/sources', methods=['GET', 'POST'])
@@ -845,6 +865,8 @@ def exam_sources(exam_id):
     if assigned.first() is None:
         return fail('Assigned exam not found', 404)
     if request.method == 'GET':
+        from .retention import purge_expired_sources
+        purge_expired_sources(limit=20)  # lazy clean-up, in case the scheduled job has not run
         docs = SourceDocument.query.filter_by(exam_id=exam_id).order_by(SourceDocument.id.desc())
         return jsonify([source_summary(doc) for doc in docs])
 

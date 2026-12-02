@@ -1,19 +1,45 @@
-"""Sends transactional email through Resend (https://resend.com).
+"""Sends transactional email.
 
-Set RESEND_API_KEY and RESEND_FROM (e.g. 'EXAMLY <no-reply@yourdomain.com>') in .env.
-Without them nothing is sent; with FLASK_DEBUG=1 the message is printed to the console so
-the reset flow can be tried locally.
+Two providers, tried in this order:
+  1. SMTP  - SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASSWORD, optional SMTP_FROM.
+     Works without owning a domain (e.g. Gmail + an app password) and reaches anyone.
+  2. Resend - RESEND_API_KEY and RESEND_FROM. Reaches anyone only after you verify a domain.
+With neither configured nothing is sent; with FLASK_DEBUG=1 the message is printed to the console.
 """
 
 import json
 import logging
 import os
+import smtplib
+from email.message import EmailMessage
 from http.client import HTTPSConnection
 
 log = logging.getLogger(__name__)
 
 
+def _send_smtp(to, subject, text, html):
+    user, password = os.environ.get('SMTP_USER', ''), os.environ.get('SMTP_PASSWORD', '')
+    message = EmailMessage()
+    message['From'] = os.environ.get('SMTP_FROM') or f'EXAMLY <{user}>'
+    message['To'] = to
+    message['Subject'] = subject
+    message.set_content(text)
+    message.add_alternative(html, subtype='html')
+    try:
+        with smtplib.SMTP(os.environ['SMTP_HOST'], int(os.environ.get('SMTP_PORT', '587')), timeout=15) as server:
+            server.starttls()
+            if user:
+                server.login(user, password)
+            server.send_message(message)
+        return True
+    except (OSError, smtplib.SMTPException):
+        log.exception('SMTP send failed')
+        return False
+
+
 def send_email(to, subject, text, html):
+    if os.environ.get('SMTP_HOST'):
+        return _send_smtp(to, subject, text, html)
     key, sender = os.environ.get('RESEND_API_KEY'), os.environ.get('RESEND_FROM')
     if not key or not sender:
         if os.environ.get('FLASK_DEBUG') == '1':

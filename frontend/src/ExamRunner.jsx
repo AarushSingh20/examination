@@ -15,7 +15,7 @@ function fmt(ms) {
  * deadline: client-clock epoch ms, or null for no timer.
  * onSubmit(answers, auto): called once; `auto` is true when the clock ran out.
  */
-export default function ExamRunner({ title, subtitle, questions, answers, setAnswers, deadline, onSubmit, sending, onExit, note, error }) {
+export default function ExamRunner({ title, subtitle, questions, answers, setAnswers, deadline, onSubmit, sending, onExit, note, error, proctor }) {
     const [index, setIndex] = useState(0);
     const [left, setLeft] = useState(deadline ? deadline - Date.now() : null);
     const answersRef = useRef(answers);
@@ -23,13 +23,32 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
     const fired = useRef(false);
     const submitRef = useRef(onSubmit);
     submitRef.current = onSubmit;
+    const switches = useRef(0);
+    const lastSwitch = useRef(0);
+    const [switchCount, setSwitchCount] = useState(0);
+
+    // Advisory proctoring: count every time the student leaves the exam tab or window.
+    useEffect(() => {
+        if (!proctor) return;
+        const left = () => {
+            const now = Date.now();
+            if (fired.current || now - lastSwitch.current < 1000) return;  // blur + hidden fire together
+            lastSwitch.current = now;
+            switches.current += 1;
+            setSwitchCount(switches.current);
+        };
+        const hidden = () => { if (document.hidden) left(); };
+        document.addEventListener('visibilitychange', hidden);
+        window.addEventListener('blur', left);
+        return () => { document.removeEventListener('visibilitychange', hidden); window.removeEventListener('blur', left); };
+    }, [proctor]);
 
     useEffect(() => {
         if (!deadline) return;
         const tick = () => {
             const remaining = deadline - Date.now();
             setLeft(remaining);
-            if (remaining <= 0 && !fired.current) { fired.current = true; submitRef.current(answersRef.current, true); }
+            if (remaining <= 0 && !fired.current) { fired.current = true; submitRef.current(answersRef.current, true, switches.current); }
         };
         tick();
         const id = setInterval(tick, 500);
@@ -47,12 +66,14 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
         if (missing > 0 && !window.confirm(`${missing} question${missing === 1 ? ' is' : 's are'} unanswered. Submit anyway?`)) return;
         if (fired.current) return;
         fired.current = true;
-        submitRef.current(answersRef.current, false);
+        submitRef.current(answersRef.current, false, switches.current);
     }
 
     if (!q) return null;
 
-    return <div className="run">
+    const guard = proctor ? { onCopy: e => e.preventDefault(), onCut: e => e.preventDefault(), onPaste: e => e.preventDefault(), onContextMenu: e => e.preventDefault() } : {};
+
+    return <div className={`run ${proctor ? 'proctored' : ''}`} {...guard}>
         <header className="run-top">
             <div className="run-title">
                 <span className="run-icon"><ClipboardCheck size={20} /></span>
@@ -64,6 +85,7 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
                 <button type="button" className="run-submit" disabled={sending} onClick={finish}>{sending ? 'Submitting…' : 'Submit exam'}</button>
             </div>
         </header>
+        {proctor && <div className={`run-proctor ${switchCount ? 'warn' : ''}`}>{switchCount ? `You left the exam ${switchCount} time${switchCount === 1 ? '' : 's'}. This is recorded and your examiner can see it.` : 'Stay on this tab during the exam. Leaving it is recorded and shown to your examiner.'}</div>}
         <div className="run-body">
             <section className="run-card">
                 <div className="run-card-head"><span className="run-pill">Question {index + 1} of {total}</span><small>{q.marks} mark{q.marks === 1 ? '' : 's'}</small></div>

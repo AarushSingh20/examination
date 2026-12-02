@@ -1,3 +1,4 @@
+import os
 from flask import Flask, jsonify
 from sqlalchemy.exc import IntegrityError
 from .extensions import db, jwt, migrate, cors
@@ -14,6 +15,14 @@ def create_app(config_override=None):
                            '(e.g. python -c "import secrets; print(secrets.token_urlsafe(48))")')
     # Reject oversized request bodies before they are buffered (PDF limit + form overhead).
     app.config.setdefault('MAX_CONTENT_LENGTH', 21 * 1024 * 1024)
+    dsn = os.environ.get('SENTRY_DSN')
+    if dsn and not app.config.get('TESTING'):
+        try:
+            import sentry_sdk
+            sentry_sdk.init(dsn=dsn, send_default_pii=False,
+                            traces_sample_rate=float(os.environ.get('SENTRY_TRACES', '0')))
+        except ImportError:
+            app.logger.warning('SENTRY_DSN is set but sentry-sdk is not installed')
     db.init_app(app)
     jwt.init_app(app)
     migrate.init_app(app, db)
@@ -34,6 +43,13 @@ def create_app(config_override=None):
         response.headers.setdefault('Referrer-Policy', 'no-referrer')
         response.headers.setdefault('Cache-Control', 'no-store')
         return response
+
+    @app.cli.command('purge-expired')
+    def purge_expired_command():
+        """Delete uploaded PDFs older than 30 days (storage + database). Run daily."""
+        from .retention import purge_expired_sources, RETENTION_DAYS
+        deleted, failed = purge_expired_sources(limit=100000)
+        print(f'Deleted {deleted} PDF(s) older than {RETENTION_DAYS} days; {failed} failed.')
 
     @app.get('/api/health')
     def health():

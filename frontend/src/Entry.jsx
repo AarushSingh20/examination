@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, ClipboardList, Copy, GraduationCap, School, ShieldCheck, UserRound, Check } from 'lucide-react';
 import { api, errorMessage } from './api';
+import LegalPage from './Legal.jsx';
 
 /* Screens shown before sign-in:
    /                  Individual or education organisation?
@@ -24,7 +25,7 @@ function Shell({ children, back }) {
             {back && <Link className="entry-back" to={back}><ArrowLeft size={16} /> Back</Link>}
         </header>
         <main className="entry-main">{children}</main>
-        <footer className="entry-foot">EXAMLY · Online examination portal</footer>
+        <footer className="entry-foot">EXAMLY · Online examination portal · <Link to="/privacy">Privacy</Link> · <Link to="/terms">Terms</Link></footer>
     </div>;
 }
 
@@ -391,6 +392,29 @@ function ResetPassword() {
     </Shell>;
 }
 
+function ConfirmDelete() {
+    const { token } = useParams();
+    const [state, setState] = useState({ busy: false, done: false, error: '' });
+    async function confirm() {
+        setState({ busy: true, done: false, error: '' });
+        try { await api.post('/auth/delete-account/confirm', { token }); sessionStorage.removeItem('examination_token'); setState({ busy: false, done: true, error: '' }); }
+        catch (err) { setState({ busy: false, done: false, error: errorMessage(err) }); }
+    }
+    return <Shell back="/">
+        <div className="entry-card">
+            <h2>Delete your account</h2>
+            {state.done ? <>
+                <div className="alert success">Your account and all of its data have been deleted.</div>
+                <p className="entry-switch muted"><Link to="/">Back to home</Link></p>
+            </> : <>
+                <p className="muted">This permanently deletes your account, uploaded PDFs, question papers and results. It cannot be undone.</p>
+                {state.error && <div className="alert error">{state.error}</div>}
+                <button className="btn danger wide" disabled={state.busy} onClick={confirm}>{state.busy ? 'Deleting…' : 'Yes, delete everything'}</button>
+            </>}
+        </div>
+    </Shell>;
+}
+
 export default function Entry({ onLogin, busy, setBusy }) {
     return <Routes>
         <Route path="/" element={<Landing />} />
@@ -398,8 +422,11 @@ export default function Entry({ onLogin, busy, setBusy }) {
         <Route path="/college" element={<CollegeHome />} />
         <Route path="/college/register" element={<CollegeRegister onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="/college/login" element={<CollegeLogin onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
+        <Route path="/privacy" element={<LegalPage page="privacy" />} />
+        <Route path="/terms" element={<LegalPage page="terms" />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password/:token" element={<ResetPassword />} />
+        <Route path="/confirm-delete/:token" element={<ConfirmDelete />} />
         <Route path="/join/:token" element={<JoinPage onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>;

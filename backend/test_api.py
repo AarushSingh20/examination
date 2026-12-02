@@ -418,3 +418,128 @@ def test_google_sign_in_for_individuals(client, monkeypatch):
     monkeypatch.undo()
     assert accounts.verify_google_credential('x' * 50) is None            # GOOGLE_CLIENT_ID not configured
     assert client.get('/api/public-config').json == {'google_client_id': None}
+
+
+def test_individual_delete_account_and_pdf_expiry(client, monkeypatch):
+    from datetime import timedelta
+    from app.models import SourceDocument, SourceChunk, SelfAttempt, PasswordReset
+    from app import retention, routes, accounts
+    sent, removed = [], []
+    monkeypatch.setattr(accounts, 'send_email', lambda to, subject, text, html: sent.append(text) or True)
+    monkeypatch.setattr(retention, 'delete_storage_object', lambda key: removed.append(key))
+
+    r = client.post('/api/individual/register', json={'name': 'Del', 'email': 'del@example.com', 'password': 'Password123'})
+    h = {'Authorization': 'Bearer ' + r.json['access_token']}
+    other = client.post('/api/individual/register', json={'name': 'Keep', 'email': 'keep@example.com', 'password': 'Password123'})
+    exam = client.post('/api/individual/exams', headers=h, json={'title': 'Mine', 'duration_minutes': 10}).json
+    with client.application.app_context():
+        uid = r.json['user']['id']
+        old = SourceDocument(exam_id=exam['id'], uploaded_by=uid, original_filename='old.pdf', storage_key='k/old',
+                             sha256='a' * 64, page_count=1, created_at=utcnow() - timedelta(days=31))
+        new = SourceDocument(exam_id=exam['id'], uploaded_by=uid, original_filename='new.pdf', storage_key='k/new',
+                             sha256='b' * 64, page_count=1)
+        db.session.add_all([old, new]); db.session.commit()
+
+    # Listing shows an expiry date and lazily removes the 31-day-old PDF everywhere.
+    listing = client.get(f"/api/exams/{exam['id']}/sources", headers=h).json
+    assert [s['filename'] for s in listing] == ['new.pdf'] and listing[0]['expires_at'].endswith('Z')
+    assert removed == ['k/old']
+
+    # Only individuals can delete; nothing happens until the emailed link is used.
+    assert client.post('/api/auth/delete-account/request', headers=auth(client)).status_code == 403
+    assert client.post('/api/auth/delete-account/request', headers=h).status_code == 400          # password required
+    assert client.post('/api/auth/delete-account/request', headers=h, json={'password': 'wrong-one'}).status_code == 400
+    assert sent == []
+    assert client.post('/api/auth/delete-account/request', headers=h, json={'password': 'Password123'}).status_code == 200
+    assert 'confirm-delete/' in sent[0]
+    token = sent[0].split('confirm-delete/')[1].split()[0]
+    assert client.post('/api/auth/delete-account/confirm', json={'token': 'wrong'}).status_code == 400
+    # A password-reset token must not delete an account.
+    client.post('/api/auth/forgot-password', json={'email': 'del@example.com'})
+    assert client.get('/api/auth/me', headers=h).status_code == 200
+
+    assert client.post('/api/auth/delete-account/confirm', json={'token': token}).status_code == 200
+    assert client.post('/api/auth/delete-account/confirm', json={'token': token}).status_code == 400  # single use
+    assert 'k/new' in removed
+    db.session.expire_all()
+    with client.application.app_context():
+        assert User.query.filter_by(email='del@example.com').first() is None
+        assert SourceDocument.query.count() == 0 and SourceChunk.query.count() == 0
+        assert Exam.query.filter_by(title='Mine').count() == 0
+        assert PasswordReset.query.count() == 0
+        assert Organization.query.filter(Organization.code.like('SOLO-%')).count() == 1   # the other person's
+    assert client.post('/api/individual/login', json={'email': 'del@example.com', 'password': 'Password123'}).status_code == 401
+    assert client.get('/api/individual/exams', headers={'Authorization': 'Bearer ' + other.json['access_token']}).status_code == 200
+
+    # Storage failure keeps the account so nothing is orphaned.
+    r2 = client.post('/api/individual/register', json={'name': 'Two', 'email': 'two@example.com', 'password': 'Password123'})
+    h2 = {'Authorization': 'Bearer ' + r2.json['access_token']}
+    e2 = client.post('/api/individual/exams', headers=h2, json={'title': 'T2', 'duration_minutes': 10}).json
+    with client.application.app_context():
+        db.session.add(SourceDocument(exam_id=e2['id'], uploaded_by=r2.json['user']['id'], original_filename='x.pdf',
+                                      storage_key='k/x', sha256='c' * 64, page_count=1)); db.session.commit()
+    monkeypatch.setattr(retention, 'delete_storage_object', lambda key: (_ for _ in ()).throw(RuntimeError('down')))
+    client.post('/api/auth/delete-account/request', headers=h2, json={'password': 'Password123'})
+    t2 = sent[-1].split('confirm-delete/')[1].split()[0]
+    assert client.post('/api/auth/delete-account/confirm', json={'token': t2}).status_code == 502
+    assert client.post('/api/individual/login', json={'email': 'two@example.com', 'password': 'Password123'}).status_code == 200
+
+
+def test_admin_reset_and_college_member_delete_and_tab_switches(client, monkeypatch):
+    from app import accounts
+    from app.models import Submission, Booking, Enrollment, Availability
+    sent = []
+    monkeypatch.setattr(accounts, 'send_email', lambda to, subject, text, html: sent.append(text) or True)
+    ctx = open_exam(client, 'PROC1', publish=True, slot=True)
+    token = client.get('/api/exams', headers=ctx['admin']).json[0]['join_token']
+    assert join_register(client, token, 'stu@example.com').status_code == 201
+    stu = auth(client, 'stu@example.com')
+    with client.application.app_context():
+        stu_id = User.query.filter_by(email='stu@example.com').first().id
+        admin_id = User.query.filter_by(role='admin').first().id
+        teacher_id = User.query.filter_by(role='examiner').first().id
+
+    # Admin reset: only admins, only students/examiners of the same college, never admins.
+    assert client.post(f'/api/users/{stu_id}/reset-password', headers=stu).status_code == 403
+    assert client.post(f'/api/users/{admin_id}/reset-password', headers=ctx['admin']).status_code == 404
+    import time; time.sleep(1.1)
+    reset = client.post(f'/api/users/{stu_id}/reset-password', headers=ctx['admin'])
+    assert reset.status_code == 200
+    temp = reset.json['temporary_password']
+    assert len(temp) == 12 and 'password_hash' not in str(reset.json['user'])
+    assert client.get('/api/dashboard', headers=stu).status_code == 401        # old session is signed out
+    assert client.post('/api/auth/login', json={'college_code': 'TST-0001', 'email': 'stu@example.com', 'password': 'Password123'}).status_code == 401
+    assert client.post('/api/auth/login', json={'college_code': 'TST-0001', 'email': 'stu@example.com', 'password': temp}).status_code == 200
+    stu = auth(client, 'stu@example.com', temp)
+
+    # Tab switches are stored with the submission and shown to the examiner.
+    slot = ctx['slot']
+    booking = client.post('/api/bookings', headers=stu, json={'slot_id': slot['id']}).json
+    with client.application.app_context():
+        db.session.get(ExamSlot, slot['id']).starts_at = utcnow() - timedelta(minutes=1)
+        db.session.commit()
+    done = client.post(f"/api/bookings/{booking['id']}/submit", headers=stu,
+                       json={'answers': {str(ctx['question']['id']): 0}, 'tab_switches': 3})
+    assert done.status_code == 201, done.json
+    roster = client.get(f"/api/exams/{ctx['exam']['id']}/roster", headers=ctx['examiner']).json
+    assert roster['attended'][0]['tab_switches'] == 3
+
+    # Students delete themselves (password + emailed link); admins cannot.
+    assert client.post('/api/auth/delete-account/request', headers=ctx['admin'], json={'password': 'Password123'}).status_code == 403
+    assert client.post('/api/auth/delete-account/request', headers=stu, json={'password': temp}).status_code == 200
+    t = sent[-1].split('confirm-delete/')[1].split()[0]
+    assert client.post('/api/auth/delete-account/confirm', json={'token': t}).status_code == 200
+    with client.application.app_context():
+        assert User.query.filter_by(email='stu@example.com').first() is None
+        assert Submission.query.count() == 0 and Booking.query.count() == 0 and Enrollment.query.count() == 0
+        assert User.query.filter_by(role='admin').count() == 1                    # college itself stays
+        assert Exam.query.count() == 1 and Question.query.count() == 1
+
+    # An examiner leaves: their exams become unassigned instead of disappearing.
+    ex = ctx['examiner']
+    assert client.post('/api/auth/delete-account/request', headers=ex, json={'password': 'Password123'}).status_code == 200
+    t = sent[-1].split('confirm-delete/')[1].split()[0]
+    assert client.post('/api/auth/delete-account/confirm', json={'token': t}).status_code == 200
+    with client.application.app_context():
+        assert User.query.filter_by(email='teacher@example.com').first() is None
+        assert Exam.query.first().examiner_id is None

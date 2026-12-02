@@ -1,0 +1,31 @@
+# Nightly PostgreSQL backup of the Supabase database.
+# Needs one repository secret:  BACKUP_DATABASE_URL
+#   = your Supabase Session pooler URL but starting with  postgresql://  (NOT postgresql+pg8000://)
+# IMPORTANT: keep this repository PRIVATE. The backup contains user data.
+name: Database backup
+on:
+  schedule:
+    - cron: "30 20 * * *"   # 02:00 IST every day
+  workflow_dispatch: {}
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update && sudo apt-get install -y postgresql-client-17
+      - name: Dump database
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          test -n "$BACKUP_DATABASE_URL" || { echo "Set the BACKUP_DATABASE_URL secret"; exit 1; }
+          /usr/lib/postgresql/17/bin/pg_dump "$BACKUP_DATABASE_URL" --no-owner --no-privileges --format=custom --file=examly-$(date +%F).dump
+          ls -lh *.dump
+      - uses: actions/upload-artifact@v4
+        with:
+          name: examly-db-backup
+          path: "*.dump"
+          retention-days: 14
