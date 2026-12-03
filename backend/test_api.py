@@ -1,4 +1,6 @@
+import re
 import pytest
+from unittest import mock
 from datetime import timedelta
 from app import create_app
 from app.extensions import db
@@ -13,7 +15,10 @@ def client():
         admin = User(organization_id=org.id, name='Admin', email='admin@example.com', role='admin'); admin.set_password('Password123')
         examiner = User(organization_id=org.id, name='Teacher', email='teacher@example.com', role='examiner'); examiner.set_password('Password123')
         db.session.add_all([admin, examiner]); db.session.commit()
-        yield app.test_client()
+        test_client = app.test_client()
+        test_client.outbox = []   # emails sent by the college verification flow
+        with mock.patch('app.college_extras.send_email', lambda to, subject, text, html: test_client.outbox.append((to, text)) or True):
+            yield test_client
         db.session.remove()
         db.drop_all()
 
@@ -32,10 +37,10 @@ def open_exam(client, code='CS101', publish=False, slot=False, hours=1):
     question = client.post(f"/api/exams/{exam['id']}/questions", headers=examiner,
                            json={'prompt': '1+1?', 'options': ['2', '3'], 'correct_index': 0, 'marks': 5}).json
     ctx = {'admin': admin, 'examiner': examiner, 'course': course, 'exam': exam, 'question': question}
+    if slot:   # an exam cannot be published until a slot is booked
+        ctx['slot'] = add_slot(client, admin, exam['id'], hours)
     if publish:
         assert client.patch(f"/api/exams/{exam['id']}/status", headers=admin, json={'status': 'published'}).status_code == 200
-    if slot:
-        ctx['slot'] = add_slot(client, admin, exam['id'], hours)
     return ctx
 
 
@@ -71,8 +76,10 @@ def test_course_exam_slot_booking_and_grade(client):
     ctx = open_exam(client)
     admin, exam, course, question = ctx['admin'], ctx['exam'], ctx['course'], ctx['question']
     assert 'correct_index' in question
-    assert client.patch(f"/api/exams/{exam['id']}/status", headers=admin, json={'status': 'published'}).status_code == 200
+    refused = client.patch(f"/api/exams/{exam['id']}/status", headers=admin, json={'status': 'published'})
+    assert refused.status_code == 400 and 'slot' in refused.json['error'].lower()   # no slot yet: cannot publish
     slot = add_slot(client, admin, exam['id'])
+    assert client.patch(f"/api/exams/{exam['id']}/status", headers=admin, json={'status': 'published'}).status_code == 200
     assert slot['capacity'] == 5
     registered = join_register(client, join_token(client, admin, exam['id']), 'student@example.com', 'R2').json
     student = {'Authorization': 'Bearer ' + registered['access_token']}
@@ -94,10 +101,21 @@ def test_course_exam_slot_booking_and_grade(client):
     assert client.get('/api/results',headers=student).json[0]['score'] == 5
 
 
+def last_code(client):
+    return re.search(r'\b(\d{6})\b', client.outbox[-1][1]).group(1)
+
+
+def verify_college(client, registered, email):
+    r = client.post('/api/orgs/verify-email', json={'college_code': registered['college_code'], 'email': email, 'code': last_code(client)})
+    assert r.status_code == 200, r.json
+    return r.json
+
+
 def register_college(client, name, email):
     r = client.post('/api/orgs/register', json={'college_name': name, 'admin_name': 'Head', 'email': email, 'password': 'Password123'})
-    assert r.status_code == 201
-    return r.json['college_code'], {'Authorization': 'Bearer ' + r.json['access_token']}
+    assert r.status_code == 201 and r.json['verification_required'] and 'access_token' not in r.json
+    done = verify_college(client, r.json, email)
+    return done['college_code'], {'Authorization': 'Bearer ' + done['access_token']}
 
 
 def test_college_registration_login_roles_and_isolation(client):
@@ -136,9 +154,12 @@ def test_join_link_appears_only_after_publish_and_slot(client):
     assert join_token(client, admin, exam['id'])             # published + slot: link exists
     assert join_token(client, ctx['examiner'], exam['id'])   # the examiner can see it too
 
-    other = open_exam(client, code='CS202', publish=True, hours=5)    # published first, no slot yet: no link
+    other = open_exam(client, code='CS202')                   # no slot yet: publishing is refused, so no link
+    refused = client.patch(f"/api/exams/{other['exam']['id']}/status", headers=admin, json={'status': 'published'})
+    assert refused.status_code == 400 and 'slot' in refused.json['error'].lower()
     assert join_token(client, admin, other['exam']['id']) is None
-    add_slot(client, admin, other['exam']['id'], 5)           # slot added: link appears
+    add_slot(client, admin, other['exam']['id'], 5)           # slot booked: now it can be published, and the link appears
+    assert client.patch(f"/api/exams/{other['exam']['id']}/status", headers=admin, json={'status': 'published'}).status_code == 200
     assert join_token(client, admin, other['exam']['id'])
 
 
@@ -543,3 +564,93 @@ def test_admin_reset_and_college_member_delete_and_tab_switches(client, monkeypa
     with client.application.app_context():
         assert User.query.filter_by(email='teacher@example.com').first() is None
         assert Exam.query.first().examiner_id is None
+
+
+def test_college_admin_must_verify_email_before_signing_in(client):
+    body = {'college_name': 'Verify College', 'admin_name': 'Head', 'email': 'head@verify.edu', 'password': 'Password123'}
+    r = client.post('/api/orgs/register', json=body)
+    assert r.status_code == 201 and r.json['verification_required'] is True
+    code = r.json['college_code']
+    assert client.outbox[-1][0] == 'head@verify.edu'
+    good = last_code(client)
+
+    # Cannot sign in yet, and the answer tells the app to show the code screen.
+    blocked = client.post('/api/auth/login', json={'college_code': code, 'email': 'head@verify.edu', 'password': 'Password123'})
+    assert blocked.status_code == 403 and blocked.json['verification_required'] is True
+
+    # A wrong code is refused; five wrong codes burn the code.
+    wrong = '000000' if good != '000000' else '111111'
+    for _ in range(5):
+        assert client.post('/api/orgs/verify-email', json={'college_code': code, 'email': 'head@verify.edu', 'code': wrong}).status_code == 400
+    assert client.post('/api/orgs/verify-email', json={'college_code': code, 'email': 'head@verify.edu', 'code': good}).status_code == 429
+
+    # A new code replaces the old one and works.
+    assert client.post('/api/orgs/resend-code', json={'college_code': code, 'email': 'head@verify.edu'}).status_code == 200
+    fresh = last_code(client)
+    ok = client.post('/api/orgs/verify-email', json={'college_code': code, 'email': 'head@verify.edu', 'code': fresh})
+    assert ok.status_code == 200 and ok.json['user']['role'] == 'admin'
+    assert client.get('/api/auth/me', headers={'Authorization': 'Bearer ' + ok.json['access_token']}).status_code == 200
+    # Signing in now works; the same code cannot be used twice.
+    assert client.post('/api/auth/login', json={'college_code': code, 'email': 'head@verify.edu', 'password': 'Password123'}).status_code == 200
+    assert client.post('/api/orgs/verify-email', json={'college_code': code, 'email': 'head@verify.edu', 'code': fresh}).status_code == 400
+
+
+def test_unverified_college_is_removed_and_unsendable_email_creates_nothing(client, monkeypatch):
+    from app import retention
+    r = client.post('/api/orgs/register', json={'college_name': 'Ghost College', 'admin_name': 'G', 'email': 'g@ghost.edu', 'password': 'Password123'})
+    assert r.status_code == 201
+    with client.application.app_context():
+        Organization.query.filter_by(name='Ghost College').first().created_at = utcnow() - timedelta(hours=25)
+        db.session.commit()
+        assert retention.purge_unverified_colleges() == 1
+        assert Organization.query.filter_by(name='Ghost College').first() is None
+    # If the email cannot be sent, nothing is left behind.
+    monkeypatch.setattr('app.college_extras.send_email', lambda *a: False)
+    monkeypatch.delenv('FLASK_DEBUG', raising=False)
+    r = client.post('/api/orgs/register', json={'college_name': 'No Mail College', 'admin_name': 'N', 'email': 'n@nomail.edu', 'password': 'Password123'})
+    assert r.status_code == 503
+    with client.application.app_context():
+        assert Organization.query.filter_by(name='No Mail College').first() is None
+        assert User.query.filter_by(email='n@nomail.edu').first() is None
+
+
+def _png_bytes(size=(600, 300), color=(20, 120, 60, 255)):
+    from io import BytesIO
+    from PIL import Image
+    out = BytesIO()
+    Image.new('RGBA', size, color).save(out, 'PNG')
+    return out.getvalue()
+
+
+def test_college_logo_upload_show_and_remove(client):
+    from io import BytesIO
+    from PIL import Image
+    admin = auth(client)
+    teacher = auth(client, 'teacher@example.com')
+    assert client.get('/api/org/logo', headers=admin).status_code == 404
+    assert client.get('/api/auth/me', headers=admin).json['organization']['has_logo'] is False
+
+    # Only admins upload; bad files are refused.
+    assert client.put('/api/org/logo', headers=teacher, data={'logo': (BytesIO(_png_bytes()), 'l.png')}, content_type='multipart/form-data').status_code == 403
+    assert client.put('/api/org/logo', headers=admin, data={'logo': (BytesIO(b'<svg onload=alert(1)></svg>'), 'l.svg')}, content_type='multipart/form-data').status_code == 400
+    assert client.put('/api/org/logo', headers=admin, data={'logo': (BytesIO(b'not an image'), 'l.png')}, content_type='multipart/form-data').status_code == 400
+    assert client.put('/api/org/logo', headers=admin, data={'logo': (BytesIO(b'x' * (2 * 1024 * 1024 + 10)), 'big.png')}, content_type='multipart/form-data').status_code == 413
+    assert client.put('/api/org/logo', headers=admin, json={}).status_code == 400
+
+    up = client.put('/api/org/logo', headers=admin, data={'logo': (BytesIO(_png_bytes()), 'l.png')}, content_type='multipart/form-data')
+    assert up.status_code == 200 and up.json['organization']['has_logo'] is True
+    # Everyone in the college can load it, resized to at most 256 px.
+    for who in (admin, teacher):
+        got = client.get('/api/org/logo', headers=who)
+        assert got.status_code == 200 and got.mimetype == 'image/png'
+        assert max(Image.open(BytesIO(got.data)).size) == 256
+    assert client.get('/api/auth/me', headers=teacher).json['organization']['has_logo'] is True
+
+    # Another college does not see it.
+    _, other = register_college(client, 'Other College', 'head@other.edu')
+    assert client.get('/api/org/logo', headers=other).status_code == 404
+
+    # Removing it works.
+    gone = client.delete('/api/org/logo', headers=admin)
+    assert gone.status_code == 200 and gone.json['organization']['has_logo'] is False
+    assert client.get('/api/org/logo', headers=teacher).status_code == 404

@@ -32,9 +32,15 @@ class Organization(db.Model):
     code = db.Column(db.String(24), unique=True, nullable=False, index=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    # College logo, resized to at most 256 px PNG on upload. Deferred so it is not loaded with every user.
+    logo_data = db.deferred(db.Column(db.LargeBinary))
+    logo_type = db.Column(db.String(30))
+    logo_updated_at = db.Column(db.DateTime)
 
     def to_dict(self):
-        return {'id': self.id, 'name': self.name, 'code': self.code}
+        return {'id': self.id, 'name': self.name, 'code': self.code,
+                'has_logo': self.logo_updated_at is not None,
+                'logo_version': int(self.logo_updated_at.timestamp()) if self.logo_updated_at else 0}
 
 
 class User(db.Model):
@@ -52,6 +58,8 @@ class User(db.Model):
     google_sub = db.Column(db.String(64), unique=True)
     # False for accounts created through Google until the person chooses a password themselves.
     password_set = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
+    # College admins must confirm their email with a code before they can sign in.
+    email_verified = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     organization = db.relationship('Organization')
 
     __table_args__ = (
@@ -330,6 +338,8 @@ class PasswordReset(db.Model):
     expires_at = db.Column(db.DateTime, nullable=False)
     used_at = db.Column(db.DateTime)
     # 'reset' = password reset link, 'delete' = account deletion confirmation link
+    # 'verify' = 6-digit email verification code for a new college admin
     purpose = db.Column(db.String(16), nullable=False, default='reset', server_default='reset')
+    attempts = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     user = db.relationship('User')

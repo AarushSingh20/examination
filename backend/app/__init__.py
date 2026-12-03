@@ -50,6 +50,8 @@ def create_app(config_override=None):
         from .retention import purge_expired_sources, RETENTION_DAYS
         deleted, failed = purge_expired_sources(limit=100000)
         print(f'Deleted {deleted} PDF(s) older than {RETENTION_DAYS} days; {failed} failed.')
+        from .retention import purge_unverified_colleges
+        print(f'Removed {purge_unverified_colleges()} college registration(s) never verified within 24 hours.')
 
     @app.get('/api/health')
     def health():

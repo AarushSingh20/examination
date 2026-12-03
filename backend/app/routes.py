@@ -104,12 +104,17 @@ def register_college():
     org = Organization(name=name, code=new_college_code(name))
     db.session.add(org)
     db.session.flush()
-    admin = User(organization_id=org.id, name=str(d['admin_name']).strip(), email=email, role='admin')
+    admin = User(organization_id=org.id, name=str(d['admin_name']).strip(), email=email, role='admin',
+                 email_verified=False)
     admin.set_password(password)
     db.session.add(admin)
     db.session.commit()
-    return jsonify(user=admin.to_dict(), college_code=org.code,
-                   access_token=create_access_token(identity=str(admin.id))), 201
+    # No sign-in yet: the admin confirms the email with a 6-digit code first.
+    from .college_extras import issue_code, discard_unverified
+    if not issue_code(admin):
+        discard_unverified(org)
+        return fail('We could not send the verification email. Check the address and try again in a moment.', 503)
+    return jsonify(verification_required=True, email=email, college_code=org.code), 201
 
 @api.post('/auth/login')
 @rate_limit(10, 60)
@@ -125,6 +130,9 @@ def login():
         record_failure(throttle)
         return fail('Invalid college code, email or password', 401)
     clear_failures(throttle)
+    if not user.email_verified:
+        return jsonify(error='Please verify your email first. We sent a 6-digit code when you registered.',
+                       verification_required=True, email=user.email, college_code=org.code), 403
     wanted = d.get('role')
     if wanted and wanted != user.role:
         return fail(f'This account is not a {wanted} account. Choose the role you registered with.', 403)
@@ -384,6 +392,8 @@ def change_status(exam_id):
         return fail('Invalid status')
     if status == 'published' and e.examiner_id is None:
         return fail('Assign an examiner before publishing')
+    if status == 'published' and not ExamSlot.query.filter_by(exam_id=e.id).first():
+        return fail('Book a slot for this exam first. Open the Slots page, add a date and time, then publish.')
     if status == 'published' and not Question.query.filter_by(exam_id=e.id).first():
         return fail('Add at least one question before publishing')
     e.status = status
@@ -1304,3 +1314,4 @@ def regenerate_join_link(exam_id):
 
 from . import individual  # noqa: E402,F401  (registers the /individual routes on `api`)
 from . import accounts  # noqa: E402,F401  (password and Google sign-in routes)
+from . import college_extras  # noqa: E402,F401  (college email verification and logo)

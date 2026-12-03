@@ -48,3 +48,20 @@ def purge_expired_sources(limit=200):
             db.session.rollback()
             failed += 1
     return deleted, failed
+
+
+UNVERIFIED_COLLEGE_HOURS = 24
+
+
+def purge_unverified_colleges():
+    """Delete college registrations whose admin never confirmed the email within 24 hours."""
+    from .models import Organization, User
+    from .college_extras import discard_unverified
+    cutoff = utcnow() - timedelta(hours=UNVERIFIED_COLLEGE_HOURS)
+    removed = 0
+    for org in Organization.query.filter(Organization.created_at < cutoff).all():
+        users = User.query.filter_by(organization_id=org.id).all()
+        if users and all(u.role == 'admin' and not u.email_verified for u in users):
+            discard_unverified(org)
+            removed += 1
+    return removed
