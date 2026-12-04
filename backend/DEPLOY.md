@@ -15,7 +15,7 @@ Database and PDF storage stay on Supabase.
    - `DATABASE_URL` = `postgresql+pg8000://...` (same as your local `.env`)
    - `DB_CA_CERT` = the full text of `supabase-ca.crt` (paste the lines `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`)
    - `FRONTEND_ORIGIN` = the `examly-web` address, e.g. `https://examly-web.onrender.com` (no trailing slash)
-   - `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, `SMTP_USER`, `SMTP_PASSWORD`, `GOOGLE_CLIENT_ID`, `SENTRY_DSN` (optional)
+   - `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, `BREVO_API_KEY`, `BREVO_SENDER`, `GOOGLE_CLIENT_ID`, `SENTRY_DSN` (optional)
 4. `examly-web` environment:
    - `VITE_API_URL` = `https://<examly-api address>/api`
    - `VITE_CONTACT_EMAIL` = your support email

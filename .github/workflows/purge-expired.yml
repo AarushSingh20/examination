@@ -1,6 +1,7 @@
 # Daily deletion of uploaded PDFs older than 30 days (storage object + database rows).
 # Repository secrets needed (same values as backend/.env):
-#   DATABASE_URL (the postgresql+pg8000://... one), JWT_SECRET_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY
+#   DATABASE_URL (the postgresql+pg8000://... one), JWT_SECRET_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY,
+#   DB_CA_CERT (full text of supabase-ca.crt)
 name: Purge expired PDFs
 on:
   schedule:
@@ -17,6 +18,7 @@ jobs:
       JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      DB_CA_CERT: ${{ secrets.DB_CA_CERT }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
