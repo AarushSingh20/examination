@@ -15,6 +15,8 @@ function fmt(ms) {
  * deadline: client-clock epoch ms, or null for no timer.
  * onSubmit(answers, auto): called once; `auto` is true when the clock ran out.
  */
+const MAX_SWITCHES = 4;  // the 5th time a student leaves the exam tab, the paper is submitted automatically
+
 export default function ExamRunner({ title, subtitle, questions, answers, setAnswers, deadline, onSubmit, sending, onExit, note, error, proctor }) {
     const [index, setIndex] = useState(0);
     const [left, setLeft] = useState(deadline ? deadline - Date.now() : null);
@@ -26,6 +28,9 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
     const switches = useRef(0);
     const lastSwitch = useRef(0);
     const [switchCount, setSwitchCount] = useState(0);
+    const canFs = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen;
+    const [isFs, setIsFs] = useState(typeof document !== 'undefined' && !!document.fullscreenElement);
+    const [done, setDone] = useState(false);
 
     // Advisory proctoring: count every time the student leaves the exam tab or window.
     useEffect(() => {
@@ -36,11 +41,28 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
             lastSwitch.current = now;
             switches.current += 1;
             setSwitchCount(switches.current);
+            if (switches.current > MAX_SWITCHES) {
+                fired.current = true; setDone(true);
+                submitRef.current(answersRef.current, true, switches.current);
+            }
         };
         const hidden = () => { if (document.hidden) left(); };
+        const fsChange = () => {
+            const on = !!document.fullscreenElement;
+            setIsFs(on);
+            if (!on) left();  // leaving full screen counts like leaving the tab
+        };
         document.addEventListener('visibilitychange', hidden);
         window.addEventListener('blur', left);
-        return () => { document.removeEventListener('visibilitychange', hidden); window.removeEventListener('blur', left); };
+        document.addEventListener('fullscreenchange', fsChange);
+        // Full screen normally starts from the Attempt click; try again here in case it did not.
+        if (canFs && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => { });
+        return () => {
+            document.removeEventListener('visibilitychange', hidden);
+            window.removeEventListener('blur', left);
+            document.removeEventListener('fullscreenchange', fsChange);
+            if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+        };
     }, [proctor]);
 
     useEffect(() => {
@@ -73,7 +95,13 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
 
     const guard = proctor ? { onCopy: e => e.preventDefault(), onCut: e => e.preventDefault(), onPaste: e => e.preventDefault(), onContextMenu: e => e.preventDefault() } : {};
 
+    const needFs = proctor && canFs && !isFs && !done && !fired.current;
     return <div className={`run ${proctor ? 'proctored' : ''}`} {...guard}>
+        {needFs && <div className="run-fs-block"><div>
+            <h3>Return to full screen</h3>
+            <p>This exam must stay in full screen. Leaving full screen is recorded{switchCount > 0 ? ` (${switchCount} so far)` : ''}, and after {MAX_SWITCHES} times your exam is submitted automatically.</p>
+            <button type="button" className="run-submit" onClick={() => document.documentElement.requestFullscreen().catch(() => { })}>Continue in full screen</button>
+        </div></div>}
         <header className="run-top">
             <div className="run-title">
                 <span className="run-icon"><ClipboardCheck size={20} /></span>
@@ -85,7 +113,11 @@ export default function ExamRunner({ title, subtitle, questions, answers, setAns
                 <button type="button" className="run-submit" disabled={sending} onClick={finish}>{sending ? 'Submitting…' : 'Submit exam'}</button>
             </div>
         </header>
-        {proctor && <div className={`run-proctor ${switchCount ? 'warn' : ''}`}>{switchCount ? `You left the exam ${switchCount} time${switchCount === 1 ? '' : 's'}. This is recorded and your examiner can see it.` : 'Stay on this tab during the exam. Leaving it is recorded and shown to your examiner.'}</div>}
+        {proctor && <div className={`run-proctor ${switchCount ? 'warn' : ''}`}>{switchCount
+            ? (switchCount >= MAX_SWITCHES
+                ? `You left the exam ${switchCount} times. One more and your exam will be submitted automatically.`
+                : `You left the exam ${switchCount} time${switchCount === 1 ? '' : 's'}. ${MAX_SWITCHES - switchCount + 1} more and your exam is submitted automatically. Your examiner can see this.`)
+            : `Stay on this tab during the exam. If you leave it more than ${MAX_SWITCHES} times, your exam is submitted automatically.`}</div>}
         <div className="run-body">
             <section className="run-card">
                 <div className="run-card-head"><span className="run-pill">Question {index + 1} of {total}</span><small>{q.marks} mark{q.marks === 1 ? '' : 's'}</small></div>

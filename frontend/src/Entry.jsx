@@ -3,6 +3,9 @@ import { Routes, Route, Navigate, Link, useNavigate, useParams, useSearchParams 
 import { ArrowLeft, ArrowRight, ClipboardList, Copy, GraduationCap, School, ShieldCheck, UserRound, Check } from 'lucide-react';
 import { api, errorMessage } from './api';
 import LegalPage from './Legal.jsx';
+import AuthPromo from './AuthPromo.jsx';
+import Landing from './Landing.jsx';
+import Guide from './Guide.jsx';
 
 /* Screens shown before sign-in:
    /                  Individual or education organisation?
@@ -18,7 +21,18 @@ function Logo() {
     </Link>;
 }
 
-function Shell({ children, back }) {
+function Shell({ children, back, split }) {
+    if (split) return <div className="entry-split">
+        <AuthPromo />
+        <section className="auth-pane">
+            <header className="auth-pane-top">
+                <Link to="/" className="auth-pane-logo" aria-label="EXAMLY home"><span className="brand-icon"><img src="/logo.png" alt="" /></span><strong>EXAMLY</strong></Link>
+                {back && <Link className="entry-back" to={back}><ArrowLeft size={16} /> Back</Link>}
+            </header>
+            <main className="auth-pane-main">{children}</main>
+            <footer className="auth-pane-foot">Online examination portal · <Link to="/privacy">Privacy</Link> · <Link to="/terms">Terms</Link></footer>
+        </section>
+    </div>;
     return <div className="entry">
         <header className="entry-top">
             <Logo />
@@ -36,17 +50,6 @@ function Choice({ to, icon: Icon, title, text, cta }) {
         <span>{text}</span>
         <em>{cta} <ArrowRight size={16} /></em>
     </Link>;
-}
-
-function Landing() {
-    return <Shell>
-        <h1>How will you use EXAMLY?</h1>
-        <p className="entry-sub">Choose the option that fits you. You can change this later by signing out.</p>
-        <div className="choice-grid">
-            <Choice to="/individual" icon={UserRound} title="Individual" text="Use EXAMLY on your own, without a college." cta="Continue as an individual" />
-            <Choice to="/college" icon={School} title="Education organisation" text="Run exams for the students and examiners of a college or school." cta="Continue as an organisation" />
-        </div>
-    </Shell>;
 }
 
 let googleScript;
@@ -102,7 +105,7 @@ function Individual({ onLogin, busy, setBusy }) {
         finally { setBusy(false); }
     }
 
-    return <Shell back="/">
+    return <Shell split back="/">
         <div className="entry-card">
             <h2>{register ? 'Create your free account' : 'Welcome back'}</h2>
             <p className="muted">{register ? 'Upload your notes, generate practice questions and test yourself any time.' : 'Sign in to your personal workspace.'}</p>
@@ -138,22 +141,64 @@ function Field({ label, children }) {
     return <label className="entry-field"><span>{label}</span>{children}</label>;
 }
 
+
+/** Step after college registration (or a sign-in attempt before verifying): enter the 6-digit code from the email. */
+function VerifyEmail({ pending, onVerified, busy, setBusy, back }) {
+    const [code, setCode] = useState('');
+    const [error, setError] = useState('');
+    const [info, setInfo] = useState(`We emailed a 6-digit code to ${pending.email}. It is valid for 15 minutes.`);
+    const [wait, setWait] = useState(30);
+    useEffect(() => {
+        if (wait <= 0) return undefined;
+        const id = setTimeout(() => setWait(wait - 1), 1000);
+        return () => clearTimeout(id);
+    }, [wait]);
+
+    async function submit(e) {
+        e.preventDefault(); setError(''); setInfo(''); setBusy(true);
+        try { const { data } = await api.post('/orgs/verify-email', { college_code: pending.college_code, email: pending.email, code }); onVerified(data); }
+        catch (err) { setError(errorMessage(err)); }
+        finally { setBusy(false); }
+    }
+    async function resend() {
+        setError(''); setInfo(''); setWait(30);
+        try { await api.post('/orgs/resend-code', { college_code: pending.college_code, email: pending.email }); setInfo('If this registration is still waiting, a new code is on its way. Check your spam folder too.'); }
+        catch (err) { setError(errorMessage(err)); }
+    }
+    return <Shell split back={back}>
+        <div className="entry-card narrow">
+            <span className="choice-icon"><ShieldCheck size={26} /></span>
+            <h2>Verify your email</h2>
+            {info && <p className="muted">{info}</p>}
+            <form onSubmit={submit} className="entry-form" autoComplete="off">
+                <Field label="6-digit code"><input className="code-input" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoFocus value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required placeholder="123456" /></Field>
+                {error && <div className="alert error">{error}</div>}
+                <button className="btn primary wide" disabled={busy || code.length !== 6}>{busy ? 'Checking…' : 'Verify and continue'}</button>
+            </form>
+            <p className="entry-switch muted">Did not get it? <button type="button" className="text-button" disabled={wait > 0} onClick={resend}>{wait > 0 ? `Send a new code in ${wait}s` : 'Send a new code'}</button></p>
+        </div>
+    </Shell>;
+}
+
 function CollegeRegister({ onLogin, busy, setBusy }) {
     const [form, setForm] = useState({ college_name: '', admin_name: '', email: '', password: '' });
     const [error, setError] = useState('');
     const [created, setCreated] = useState(null);
+    const [pending, setPending] = useState(null);
     const [copied, setCopied] = useState(false);
     const set = e => setForm({ ...form, [e.target.name]: e.target.value });
 
     async function submit(e) {
         e.preventDefault(); setError(''); setBusy(true);
-        try { const { data } = await api.post('/orgs/register', form); setCreated(data); }
+        try { const { data } = await api.post('/orgs/register', form); setPending(data); }
         catch (err) { setError(errorMessage(err)); }
         finally { setBusy(false); }
     }
     async function copy() {
         try { await navigator.clipboard.writeText(created.college_code); setCopied(true); } catch { /* clipboard unavailable */ }
     }
+
+    if (pending && !created) return <VerifyEmail pending={pending} onVerified={setCreated} busy={busy} setBusy={setBusy} />;
 
     if (created) return <Shell>
         <div className="entry-card narrow">
@@ -168,7 +213,7 @@ function CollegeRegister({ onLogin, busy, setBusy }) {
         </div>
     </Shell>;
 
-    return <Shell back="/college">
+    return <Shell split back="/college">
         <div className="entry-card">
             <h2>Register your college</h2>
             <p className="muted">You will be the administrator. You can add examiners and courses after this.</p>
@@ -194,14 +239,23 @@ function CollegeLogin({ onLogin, busy, setBusy }) {
     const [role, setRole] = useState(null);
     const [form, setForm] = useState({ college_code: '', email: '', password: '' });
     const [error, setError] = useState('');
+    const [pending, setPending] = useState(null);
     const set = e => setForm({ ...form, [e.target.name]: e.target.value });
 
     async function submit(e) {
         e.preventDefault(); setError(''); setBusy(true);
         try { const { data } = await api.post('/auth/login', { ...form, role }); onLogin(data); }
-        catch (err) { setError(errorMessage(err)); }
+        catch (err) {
+            const d = err?.response?.data;
+            if (d?.verification_required) {   // registered but never confirmed the email: send a fresh code
+                try { await api.post('/orgs/resend-code', { college_code: d.college_code, email: d.email }); } catch { /* the code screen can resend */ }
+                setPending(d);
+            } else setError(errorMessage(err));
+        }
         finally { setBusy(false); }
     }
+
+    if (pending) return <VerifyEmail pending={pending} onVerified={onLogin} busy={busy} setBusy={setBusy} back="/college" />;
 
     if (!role) return <Shell back="/college">
         <h1>Who is signing in?</h1>
@@ -216,7 +270,7 @@ function CollegeLogin({ onLogin, busy, setBusy }) {
 
     const title = ROLES.find(r => r.id === role).title;
     const hint = { student: 'New student? Open the exam link your examiner shared to create your account.', examiner: 'Examiner accounts are created by your college admin.', admin: 'Register your college first if you have not yet.' }[role];
-    return <Shell back="/college">
+    return <Shell split back="/college">
         <div className="entry-card">
             <h2>Sign in as {title}</h2>
             <p className="muted">Not a {title.toLowerCase()}? <button type="button" className="text-button" onClick={() => { setRole(null); setError(''); }}>Change role</button></p>
@@ -347,7 +401,7 @@ function ForgotPassword() {
         } catch (err) { setState({ busy: false, done: '', error: errorMessage(err) }); }
     }
 
-    return <Shell back={college ? '/college/login' : '/individual'}>
+    return <Shell split back={college ? '/college/login' : '/individual'}>
         <div className="entry-card">
             <h2>Reset your password</h2>
             <p className="muted">Enter your {college ? 'college code and ' : ''}email. We will send you a link to choose a new password.</p>
@@ -376,7 +430,7 @@ function ResetPassword() {
         catch (err) { setState({ busy: false, done: false, error: errorMessage(err) }); }
     }
 
-    return <Shell back="/">
+    return <Shell split back="/">
         <div className="entry-card">
             <h2>Choose a new password</h2>
             {state.done ? <>
@@ -422,6 +476,7 @@ export default function Entry({ onLogin, busy, setBusy }) {
         <Route path="/college" element={<CollegeHome />} />
         <Route path="/college/register" element={<CollegeRegister onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
         <Route path="/college/login" element={<CollegeLogin onLogin={onLogin} busy={busy} setBusy={setBusy} />} />
+        <Route path="/guide" element={<Guide />} />
         <Route path="/privacy" element={<LegalPage page="privacy" />} />
         <Route path="/terms" element={<LegalPage page="terms" />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
