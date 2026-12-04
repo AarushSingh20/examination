@@ -1,4 +1,3 @@
-
 import os
 import ssl
 from pathlib import Path
@@ -17,6 +16,9 @@ SSL_CERT_PATH = BASE_DIR / "supabase-ca.crt"
 class Config:
     # Supabase PostgreSQL database
     SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL")
+    if SQLALCHEMY_DATABASE_URI and SQLALCHEMY_DATABASE_URI.startswith(("postgres://", "postgresql://")):
+        # A plain URL (as hosts and Supabase show it) -> use the pg8000 driver (it accepts the SSL context below).
+        SQLALCHEMY_DATABASE_URI = "postgresql+pg8000://" + SQLALCHEMY_DATABASE_URI.split("://", 1)[1]
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
@@ -31,10 +33,16 @@ class Config:
         "http://localhost:5173"
     )
 
-    # PostgreSQL SSL configuration: only when the Supabase CA file is present,
-    # so local Docker PostgreSQL and automated tests work without it.
+    # PostgreSQL SSL configuration. Production (Render etc.): put the contents of Supabase's
+    # CA certificate in the DB_CA_CERT environment variable. Locally the supabase-ca.crt file
+    # is used if present. Without either (local Docker PostgreSQL, tests) no custom SSL is set up.
     SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True}
-    if SSL_CERT_PATH.exists():
+    _ca_pem = (os.getenv("DB_CA_CERT") or "").replace("\\n", "\n").strip()
+    if _ca_pem:
+        SQLALCHEMY_ENGINE_OPTIONS["connect_args"] = {
+            "ssl_context": ssl.create_default_context(cadata=_ca_pem)
+        }
+    elif SSL_CERT_PATH.exists():
         SQLALCHEMY_ENGINE_OPTIONS["connect_args"] = {
             "ssl_context": ssl.create_default_context(cafile=str(SSL_CERT_PATH))
         }

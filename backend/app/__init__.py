@@ -23,6 +23,11 @@ def create_app(config_override=None):
                             traces_sample_rate=float(os.environ.get('SENTRY_TRACES', '0')))
         except ImportError:
             app.logger.warning('SENTRY_DSN is set but sentry-sdk is not installed')
+    # The SSL context from config.py only fits PostgreSQL; SQLite (tests) must not receive it.
+    engine_options = dict(app.config.get('SQLALCHEMY_ENGINE_OPTIONS') or {})
+    if not str(app.config.get('SQLALCHEMY_DATABASE_URI') or '').startswith('postgresql'):
+        engine_options.pop('connect_args', None)
+    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = engine_options
     db.init_app(app)
     jwt.init_app(app)
     migrate.init_app(app, db)

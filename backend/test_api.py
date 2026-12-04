@@ -437,6 +437,7 @@ def test_google_sign_in_for_individuals(client, monkeypatch):
     # Verification itself: wrong audience, missing client id and unverified email are refused.
     from app import accounts
     monkeypatch.undo()
+    monkeypatch.delenv('GOOGLE_CLIENT_ID', raising=False)                 # a developer's local .env may set it
     assert accounts.verify_google_credential('x' * 50) is None            # GOOGLE_CLIENT_ID not configured
     assert client.get('/api/public-config').json == {'google_client_id': None}
 
